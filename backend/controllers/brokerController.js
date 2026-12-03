@@ -701,6 +701,444 @@ const syncEtoroData = async (req, res) => {
     }
 };
 
+// ============================================================================
+// VEILIGE DEGIRO API SYNCHRONISATIE (Zonder wachtwoord-opslag!)
+// ============================================================================
+// Haalt transacties, dividenden, stortingen en het actuele vrije cashsaldo op
+// via een eenmalige DEGIRO WebTrader sessie en sluit de sessie daarna direct af.
+const syncDegiroData = async (req, res) => {
+    if (req.user?.role === 'demo') {
+        return res.status(403).json({ message: 'Demo-account kan niet synchroniseren.' });
+    }
+
+    const userId = getEffectiveUserId(req);
+    const {
+        username,
+        password,
+        twoFactorCode,
+        sessionId: providedSessionId,
+        fromDate: customFromDate
+    } = req.body || {};
+
+    if (!providedSessionId && (!username || !password)) {
+        return res.status(400).json({
+            message: 'Vul je DEGIRO gebruikersnaam en wachtwoord in (of plak een actief Sessie-ID).'
+        });
+    }
+
+    const baseUrl = 'https://trader.degiro.nl';
+    const defaultHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/json',
+        'Origin': 'https://trader.degiro.nl',
+        'Referer': 'https://trader.degiro.nl/login/nl'
+    };
+
+    let activeSessionId = providedSessionId ? String(providedSessionId).trim() : null;
+    let intAccount = null;
+    let createdNewSession = false;
+
+    const extractSessionIdFromResponse = (axiosRes) => {
+        if (axiosRes?.data?.sessionId) {
+            return String(axiosRes.data.sessionId).trim();
+        }
+        const cookies = axiosRes?.headers?.['set-cookie'];
+        if (Array.isArray(cookies)) {
+            for (const c of cookies) {
+                const match = c.match(/JSESSIONID=([^;]+)/i);
+                if (match && match[1]) return match[1].trim();
+            }
+        }
+        return null;
+    };
+
+    try {
+        // STAP 1: Eenmalig inloggen bij DEGIRO indien er geen sessionId is meegegeven
+        if (!activeSessionId) {
+            const clean2fa = twoFactorCode ? String(twoFactorCode).replace(/\s+/g, '').trim() : '';
+            const loginEndpoint = clean2fa
+                ? `${baseUrl}/login/secure/login/totp`
+                : `${baseUrl}/login/secure/login`;
+
+            const loginPayload = {
+                username: String(username).trim(),
+                password: String(password),
+                isPassCodeReset: false,
+                isRedirectToMobile: false,
+                queryParams: {}
+            };
+
+            if (clean2fa) {
+                loginPayload.oneTimePassword = clean2fa;
+            }
+
+            try {
+                const loginRes = await axios.post(loginEndpoint, loginPayload, {
+                    headers: defaultHeaders,
+                    timeout: 12000,
+                    validateStatus: (s) => s < 500
+                });
+
+                activeSessionId = extractSessionIdFromResponse(loginRes);
+
+                // Controleer op 2FA vereiste (status 6 of HTTP 403 met statusText)
+                const resStatus = loginRes.data?.status;
+                const resText = String(loginRes.data?.statusText || loginRes.data?.error || '').toLowerCase();
+
+                if (!activeSessionId) {
+                    if (resStatus === 6 || resText.includes('totp') || resText.includes('onetimepassword') || resText.includes('2fa')) {
+                        return res.status(200).json({
+                            status: '2fa_required',
+                            message: 'DEGIRO vereist je 6-cijferige 2FA-code (Authenticator app). Vul deze hieronder in en klik opnieuw op Verbinden.'
+                        });
+                    }
+                    if (resStatus === 12 || resText.includes('inapp') || resText.includes('in-app') || resText.includes('mobile')) {
+                        return res.status(200).json({
+                            status: 'in_app_auth',
+                            message: 'Jouw DEGIRO-account gebruikt In-App Push-bevestiging op je telefoon. Bevestig het inlogverzoek in je DEGIRO-app en probeer opnieuw, of gebruik het tabblad "Sessie-ID (Zonder Wachtwoord)".'
+                        });
+                    }
+                    return res.status(401).json({
+                        message: 'Inloggen bij DEGIRO niet gelukt. Controleer je gebruikersnaam, wachtwoord of 2FA-code (of gebruik de Sessie-ID methode of CSV-export).'
+                    });
+                }
+
+                createdNewSession = true;
+            } catch (loginErr) {
+                console.warn('[DEGIRO Sync] Login error:', loginErr.message);
+                return res.status(502).json({
+                    message: 'Kon geen verbinding maken met de DEGIRO login-server. Gebruik eventueel de Sessie-ID optie of upload je DEGIRO CSV/Excel bestand.'
+                });
+            }
+        }
+
+        const sessionHeaders = {
+            ...defaultHeaders,
+            Cookie: `JSESSIONID=${activeSessionId};`
+        };
+
+        // STAP 2: Haal DEGIRO URL-configuratie en intAccount op
+        let paUrl = `${baseUrl}/pa/secure/`;
+        let reportingUrl = `${baseUrl}/reporting/secure/`;
+        let tradingUrl = `${baseUrl}/trading/secure/`;
+        let productSearchUrl = `${baseUrl}/product_search/secure/`;
+
+        try {
+            const configRes = await axios.get(`${baseUrl}/login/secure/config`, {
+                headers: sessionHeaders,
+                timeout: 10000
+            });
+            if (configRes.data?.data) {
+                const cfg = configRes.data.data;
+                if (cfg.paUrl) paUrl = cfg.paUrl;
+                if (cfg.reportingUrl) reportingUrl = cfg.reportingUrl;
+                if (cfg.tradingUrl) tradingUrl = cfg.tradingUrl;
+                if (cfg.productSearchUrl) productSearchUrl = cfg.productSearchUrl;
+            }
+        } catch (cfgErr) {
+            // Gebruik standaard DEGIRO URLs als fallback
+        }
+
+        try {
+            const clientRes = await axios.get(`${paUrl}client?sessionId=${encodeURIComponent(activeSessionId)}`, {
+                headers: sessionHeaders,
+                timeout: 10000
+            });
+            intAccount = clientRes.data?.data?.intAccount || clientRes.data?.intAccount || null;
+        } catch (clientErr) {
+            return res.status(401).json({
+                message: 'De DEGIRO sessie is ongeldig of verlopen. Log opnieuw in of vernieuw je Sessie-ID.'
+            });
+        }
+
+        if (!intAccount) {
+            return res.status(401).json({
+                message: 'Kon je DEGIRO accountnummer (intAccount) niet ophalen uit deze sessie.'
+            });
+        }
+
+        // STAP 3: Bepaal datum-bereik (DD/MM/YYYY)
+        const now = new Date();
+        const toDateStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+        let fromDateStr = '01/01/2015';
+        if (customFromDate && /^\d{4}-\d{2}-\d{2}$/.test(customFromDate)) {
+            const [y, m, d] = customFromDate.split('-');
+            fromDateStr = `${d}/${m}/${y}`;
+        }
+
+        // STAP 4: Haal Transacties, Rekeningoverzicht (Dividenden/Cash) en Actueel Portfolio/Cash parallel op
+        const [txRes, overviewRes, updateRes] = await Promise.all([
+            axios.get(`${reportingUrl}v4/transactions`, {
+                params: {
+                    fromDate: fromDateStr,
+                    toDate: toDateStr,
+                    groupTransactionsByOrder: false,
+                    intAccount,
+                    sessionId: activeSessionId
+                },
+                headers: sessionHeaders,
+                timeout: 15000
+            }).catch(() => ({ data: { data: [] } })),
+
+            axios.get(`${reportingUrl}v6/accountoverview`, {
+                params: {
+                    fromDate: fromDateStr,
+                    toDate: toDateStr,
+                    intAccount,
+                    sessionId: activeSessionId
+                },
+                headers: sessionHeaders,
+                timeout: 15000
+            }).catch(() => ({ data: { data: { cashMovements: [] } } })),
+
+            axios.get(`${tradingUrl}v5/update/${intAccount};jsessionid=${encodeURIComponent(activeSessionId)}`, {
+                params: {
+                    portfolio: 0,
+                    totalPortfolio: 0,
+                    cashFunds: 0
+                },
+                headers: sessionHeaders,
+                timeout: 12000
+            }).catch(() => ({ data: {} }))
+        ]);
+
+        const rawTransactions = Array.isArray(txRes.data?.data) ? txRes.data.data : [];
+        const rawCashMovements = Array.isArray(overviewRes.data?.data?.cashMovements)
+            ? overviewRes.data.data.cashMovements
+            : [];
+
+        // STAP 5: Haal Product Info (ISIN, Ticker, Naam, Valuta) op voor alle unieke productIds
+        const productIdsSet = new Set();
+        rawTransactions.forEach(t => {
+            if (t.productId) productIdsSet.add(String(t.productId));
+        });
+        rawCashMovements.forEach(cm => {
+            if (cm.productId) productIdsSet.add(String(cm.productId));
+        });
+
+        const productInfoMap = {};
+        const productIdsList = Array.from(productIdsSet);
+        if (productIdsList.length > 0) {
+            try {
+                const prodRes = await axios.post(
+                    `${productSearchUrl}v5/products/info?intAccount=${intAccount}&sessionId=${encodeURIComponent(activeSessionId)}`,
+                    productIdsList,
+                    { headers: sessionHeaders, timeout: 12000 }
+                );
+                const pData = prodRes.data?.data || {};
+                Object.keys(pData).forEach(pid => {
+                    productInfoMap[String(pid)] = pData[pid];
+                });
+            } catch (pErr) {
+                console.warn('[DEGIRO Sync] Kon product info niet ophalen:', pErr.message);
+            }
+        }
+
+        // STAP 6: Match met onze eigen Stocks tabel (op ISIN of Ticker)
+        const pool = await sql.connect(config);
+        const stocksDbRes = await pool.request().query(`SELECT aandeel_id, ticker_symbol, name, isin FROM Stocks`);
+        const dbByIsin = new Map();
+        const dbByTicker = new Map();
+        for (const s of (stocksDbRes.recordset || [])) {
+            if (s.isin) dbByIsin.set(String(s.isin).trim().toUpperCase(), s);
+            if (s.ticker_symbol) dbByTicker.set(String(s.ticker_symbol).trim().toUpperCase(), s);
+        }
+
+        // Zet DEGIRO transacties om naar het PortfolioVR transactie-formaat voor de review-tabel
+        const parsedTrades = rawTransactions.map(t => {
+            const pInfo = productInfoMap[String(t.productId)] || {};
+            const isin = String(pInfo.isin || '').trim().toUpperCase();
+            const dbMatch = (isin && dbByIsin.get(isin)) || (pInfo.symbol && dbByTicker.get(String(pInfo.symbol).toUpperCase())) || null;
+
+            const ticker = dbMatch?.ticker_symbol || pInfo.symbol || pInfo.name || isin || `PID_${t.productId}`;
+            const displayName = dbMatch?.name || pInfo.name || ticker;
+            const qty = Math.abs(Number(t.quantity || 0));
+            const price = Math.abs(Number(t.price || 0));
+            const fees = Math.abs(Number(t.feeInBaseCurrency || 0)) + Math.abs(Number(t.autoFxFeeInBaseCurrency || 0));
+            const isSell = String(t.buysell || '').toUpperCase() === 'S' || Number(t.quantity || 0) < 0;
+            const currency = pInfo.currency || 'EUR';
+            const fxRate = Number(t.fxRate) > 0 ? Number(t.fxRate) : 1;
+
+            if (qty <= 0) return null;
+
+            return {
+                ticker,
+                name: displayName,
+                aandeel_id: dbMatch?.aandeel_id || null,
+                isin: isin || null,
+                transaction_type: isSell ? 'SELL' : 'BUY',
+                broker_id: 2,
+                _brokerName: 'DeGiro',
+                import_source: 'degiro_api',
+                quantity: qty,
+                price,
+                purchase_time: t.date ? new Date(t.date).toISOString() : new Date().toISOString(),
+                fees: Math.round(fees * 100) / 100,
+                taxes: 0,
+                currency,
+                exchange_rate: fxRate
+            };
+        }).filter(Boolean);
+
+        // Haal ook Dividenden, Stortingen en Opnames uit cashMovements
+        const parsedCashMovements = [];
+        let latestEurBalance = null;
+
+        for (const cm of rawCashMovements) {
+            const desc = String(cm.description || '').toLowerCase();
+            const change = Number(cm.change || 0);
+            const currency = String(cm.currency || 'EUR').toUpperCase();
+
+            if (currency === 'EUR' && cm.balance !== undefined && cm.balance !== null && latestEurBalance === null) {
+                latestEurBalance = Number(cm.balance);
+            }
+
+            if (!cm.date || change === 0) continue;
+            if (desc.includes('cash sweep') || desc.includes('geldrekening bij flatex') || desc.includes('valuta ')) {
+                continue;
+            }
+
+            const pInfo = cm.productId ? (productInfoMap[String(cm.productId)] || {}) : {};
+            const isin = String(pInfo.isin || '').trim().toUpperCase();
+            const dbMatch = (isin && dbByIsin.get(isin)) || null;
+
+            if (desc.includes('dividend') && !desc.includes('belasting') && !desc.includes('tax') && change > 0) {
+                parsedCashMovements.push({
+                    ticker: dbMatch?.ticker_symbol || pInfo.symbol || pInfo.name || 'DeGiro Dividend',
+                    aandeel_id: dbMatch?.aandeel_id || null,
+                    isin: isin || null,
+                    transaction_type: 'DIVIDEND',
+                    broker_id: 2,
+                    _brokerName: 'DeGiro',
+                    import_source: 'degiro_api',
+                    quantity: Math.abs(change),
+                    price: 1,
+                    purchase_time: new Date(cm.date).toISOString(),
+                    fees: 0,
+                    taxes: 0,
+                    currency,
+                    exchange_rate: 1
+                });
+            } else if ((desc.includes('flatex deposit') || desc.includes('ideal') || desc.includes('storting') || desc.includes('overboeking')) && change > 0) {
+                parsedCashMovements.push({
+                    ticker: desc.includes('ideal') ? 'iDEAL Storting' : 'Flatex Storting',
+                    aandeel_id: null,
+                    isin: null,
+                    transaction_type: 'DEPOSIT',
+                    broker_id: 2,
+                    _brokerName: 'DeGiro',
+                    import_source: 'degiro_api',
+                    quantity: Math.abs(change),
+                    price: 1,
+                    purchase_time: new Date(cm.date).toISOString(),
+                    fees: 0,
+                    taxes: 0,
+                    currency,
+                    exchange_rate: 1
+                });
+            } else if ((desc.includes('terugstorting') || desc.includes('opname') || desc.includes('withdrawal')) && change < 0) {
+                parsedCashMovements.push({
+                    ticker: 'DeGiro Opname',
+                    aandeel_id: null,
+                    isin: null,
+                    transaction_type: 'WITHDRAWAL',
+                    broker_id: 2,
+                    _brokerName: 'DeGiro',
+                    import_source: 'degiro_api',
+                    quantity: Math.abs(change),
+                    price: 1,
+                    purchase_time: new Date(cm.date).toISOString(),
+                    fees: 0,
+                    taxes: 0,
+                    currency,
+                    exchange_rate: 1
+                });
+            }
+        }
+
+        // Probeer ook live EUR cash uit updateRes (cashFunds / totalPortfolio) te lezen
+        try {
+            const cashFunds = updateRes.data?.cashFunds?.value || [];
+            for (const cf of cashFunds) {
+                const fields = cf.value || [];
+                const currField = fields.find(f => f.name === 'currencyCode');
+                const valField = fields.find(f => f.name === 'value');
+                if (currField?.value === 'EUR' && valField?.value !== undefined) {
+                    latestEurBalance = Number(valField.value);
+                    break;
+                }
+            }
+            if (latestEurBalance === null) {
+                const tpFields = updateRes.data?.totalPortfolio?.value || [];
+                const freeSpace = tpFields.find(f => f.name === 'freeSpaceNew');
+                if (freeSpace?.value?.EUR !== undefined) {
+                    latestEurBalance = Number(freeSpace.value.EUR);
+                }
+            }
+        } catch (cfErr) {
+            // Gebruik latestEurBalance uit cashMovements als fallback
+        }
+
+        // Werk last_sync_date bij voor DeGiro (zonder wachtwoord op te slaan!)
+        try {
+            await pool.request()
+                .input('user_id', sql.Int, userId)
+                .input('broker_name', sql.NVarChar(50), 'Degiro')
+                .query(`
+                    MERGE INTO UserBrokerCredentials AS target
+                    USING (SELECT @user_id AS user_id, @broker_name AS broker_name) AS source
+                    ON target.user_id = source.user_id AND LOWER(target.broker_name) = LOWER(source.broker_name)
+                    WHEN MATCHED THEN
+                        UPDATE SET last_sync_date = GETDATE(), sync_status = 'ok', updated_at = GETDATE()
+                    WHEN NOT MATCHED THEN
+                        INSERT (user_id, broker_name, api_key, user_key, sync_status, last_sync_date, created_at, updated_at)
+                        VALUES (@user_id, @broker_name, '', '', 'ok', GETDATE(), GETDATE(), GETDATE());
+                `);
+        } catch (dbSyncErr) {
+            // Niet kritiek
+        }
+
+        const allTransactions = [...parsedTrades, ...parsedCashMovements].sort(
+            (a, b) => new Date(b.purchase_time) - new Date(a.purchase_time)
+        );
+
+        return res.json({
+            status: 'ok',
+            message: `DEGIRO succesvol uitgelezen! ${parsedTrades.length} aandelentransacties en ${parsedCashMovements.length} kasmutaties opgehaald.`,
+            transactions: allTransactions,
+            detectedCash: latestEurBalance !== null && !isNaN(latestEurBalance)
+                ? { amount: Math.round(latestEurBalance * 100) / 100, currency: 'EUR', broker: 'Degiro' }
+                : null
+        });
+    } catch (err) {
+        console.error('Fout bij sync DEGIRO:', err);
+        return res.status(500).json({
+            message: 'Fout bij communicatie met DEGIRO: ' + (err.response?.data?.message || err.message)
+        });
+    } finally {
+        // VEILIGHEID: Als we een nieuwe sessie hebben aangemaakt met gebruikersnaam/wachtwoord,
+        // loggen we deze sessie direct uit bij DEGIRO zodat er geen sessie open blijft staan!
+        if (createdNewSession && activeSessionId) {
+            try {
+                await axios.get(`${baseUrl}/login/secure/logout`, {
+                    params: {
+                        ...(intAccount ? { intAccount } : {}),
+                        sessionId: activeSessionId
+                    },
+                    headers: {
+                        ...defaultHeaders,
+                        Cookie: `JSESSIONID=${activeSessionId};`
+                    },
+                    timeout: 5000
+                });
+            } catch (logoutErr) {
+                // Sessie is al gesloten
+            }
+        }
+    }
+};
+
 const getLedgerMetadata = async (req, res) => {
     try {
         const userId = getEffectiveUserId(req);
@@ -712,10 +1150,10 @@ const getLedgerMetadata = async (req, res) => {
             .input('broker_name', sql.NVarChar, 'eToro')
             .query(`SELECT last_sync_date, sync_status FROM UserBrokerCredentials WHERE user_id = @user_id AND broker_name = @broker_name`);
 
-        // 2. Laatste degiro upload
+        // 2. Laatste degiro upload / API sync
         const degiroRes = await pool.request()
             .input('user_id', sql.Int, userId)
-            .query(`SELECT MAX(created_at) as last_degiro_upload, COUNT(*) as degiro_count FROM PF_transactions WHERE user_id = @user_id AND import_source = 'degiro_upload'`);
+            .query(`SELECT MAX(created_at) as last_degiro_upload, COUNT(*) as degiro_count FROM PF_transactions WHERE user_id = @user_id AND import_source IN ('degiro_upload', 'degiro_api')`);
 
         // 3. Laatste handmatige mutatie
         const manualRes = await pool.request()
@@ -786,5 +1224,6 @@ module.exports = {
     syncEtoroData,
     syncEtoroDataInternal,
     syncAllUsersEtoroData,
+    syncDegiroData,
     getLedgerMetadata
 };

@@ -1018,6 +1018,22 @@ exports.deleteCalculation = async (req, res) => {
 // BELGISCHE TOB & ETF KOSTEN PROFIELEN (Curvo Beurstaks ETF Checker Regels)
 // ============================================================================
 const CURVO_BELGIAN_ETF_REFERENCE = {
+    'WEBN': {
+        isin: 'IE0003XJA0J9',
+        name: 'Amundi Prime All Country World UCITS ETF Acc',
+        provider: 'Amundi',
+        domicile: 'Ierland (EER)',
+        indexName: 'Solactive GBS Global Markets Large & Mid Cap',
+        dividendPolicy: 'ACCUMULATING',
+        dividendYieldPct: 0,
+        terPct: 0.07,
+        registeredInEea: true,
+        registeredInBelgiumFsma: false,
+        subfundRegisteredInBelgium: false,
+        tobRatePct: 0.12,
+        tobMaxCapEur: 1300,
+        tobBrokerNote: '0,12% TOB + 0% dividendbelasting + ultralage TER (0,07%/jaar). Zeer efficiënte wereld-ETF in EUR voor pensioenopbouw in België.'
+    },
     'VGWL': {
         isin: 'IE00B3RBWM25',
         name: 'Vanguard FTSE All-World UCITS ETF (Dist)',

@@ -5989,6 +5989,402 @@ const getStrategyAdvisorData = async (req, res) => {
 // === ETF STRATEGIE ASSISTENT (Arne buy & sell 4.0 ETF - Pro) ===
 // Geen verkoop / winstname: 100% buy & hold DCA accumulatie
 // Startdatum standaard 2026-01-01 (overeenkomstig actieve DCA aankopen in 2026) of configureerbaar.
+// === PENSIOEN 1-ETF STRATEGIE (WEBN.DE) ===
+// Berekent maandelijks benodigde inleg op basis van einddoel, jaren tot pensioen,
+// historisch rendement van WEBN en huidige strategiewaarde. Minimumorder €200.
+const calculatePensionEtfStrategyInternal = async (
+    pool,
+    userId,
+    activeEtfStrategyRecord,
+    etfParams,
+    userEtfSettings,
+    etfStrategyHistory,
+    options = {}
+) => {
+    // 1. Haal gebruikersspecifieke pensioenconfig op uit PF_UserActiveStrategies
+    let customCfg = {};
+    try {
+        const uaRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .input('stratId', sql.Int, activeEtfStrategyRecord.strategy_id)
+            .query(`SELECT TOP 1 custom_config_json, monthly_budget, activated_at FROM PF_UserActiveStrategies WHERE user_id = @userId AND strategy_id = @stratId`);
+        if (uaRes.recordset?.[0]?.custom_config_json) {
+            customCfg = JSON.parse(uaRes.recordset[0].custom_config_json);
+        }
+    } catch (e) {}
+
+    const targetAmount = Math.max(1000, parseFloat(options.targetAmount ?? customCfg.targetAmount ?? etfParams.defaultTargetAmount ?? 500000));
+    const yearsToPension = Math.max(1, Math.min(70, parseFloat(options.yearsToPension ?? customCfg.yearsToPension ?? etfParams.defaultYearsToPension ?? 35)));
+    const minOrderAmount = Math.max(200, parseFloat(customCfg.minOrderAmount || etfParams.minOrderAmount || 200));
+    const initialCapital = Math.max(0, parseFloat(customCfg.initialCapital || 0));
+    const includedStockIds = Array.isArray(customCfg.includedStockIds) ? customCfg.includedStockIds.map(Number) : [];
+    const startDateStr = customCfg.startDate || etfParams.startDate || new Date().toISOString().split('T')[0];
+
+    // 2. Haal WEBN.DE op uit Stocks + DailyClosingPrices
+    const webnRes = await pool.request().query(`
+        SELECT TOP 1 aandeel_id, ticker_symbol, name, isin
+        FROM Stocks
+        WHERE ticker_symbol IN ('WEBN.DE', 'WEBN') OR isin = 'IE0003XJA0J9'
+        ORDER BY aandeel_id ASC
+    `);
+    const webnStock = webnRes.recordset?.[0] || { aandeel_id: 91, ticker_symbol: 'WEBN.DE', name: 'Amundi Prime All Country World UCITS ETF Acc', isin: 'IE0003XJA0J9' };
+
+    const [pricesRes, webnTxRes, allUserHoldingsRes, balanceResult] = await Promise.all([
+        pool.request()
+            .input('sid', sql.Int, webnStock.aandeel_id)
+            .query('SELECT closing_price, date FROM DailyClosingPrices WHERE aandeel_id = @sid ORDER BY date ASC'),
+        pool.request()
+            .input('userId', sql.Int, userId)
+            .input('sid', sql.Int, webnStock.aandeel_id)
+            .query(`
+                SELECT t.id, t.aandeel_id, s.ticker_symbol, s.name, t.transaction_type,
+                       t.quantity, t.price, (t.quantity * t.price) AS total_amount, t.purchase_time
+                FROM PF_transactions t
+                JOIN Stocks s ON t.aandeel_id = s.aandeel_id
+                WHERE t.user_id = @userId AND t.aandeel_id = @sid
+                ORDER BY t.purchase_time DESC
+            `),
+        pool.request()
+            .input('userId', sql.Int, userId)
+            .input('webnId', sql.Int, webnStock.aandeel_id)
+            .query(`
+                SELECT
+                    s.aandeel_id, s.ticker_symbol, s.name, s.asset_type_id,
+                    SUM(CASE WHEN t.transaction_type = 'BUY' THEN t.quantity WHEN t.transaction_type = 'SELL' THEN -t.quantity ELSE 0 END) AS qty,
+                    (SELECT TOP 1 closing_price FROM DailyClosingPrices p WHERE p.aandeel_id = s.aandeel_id ORDER BY p.date DESC) AS last_price
+                FROM PF_transactions t
+                JOIN Stocks s ON t.aandeel_id = s.aandeel_id
+                WHERE t.user_id = @userId AND s.aandeel_id != @webnId
+                GROUP BY s.aandeel_id, s.ticker_symbol, s.name, s.asset_type_id
+                HAVING SUM(CASE WHEN t.transaction_type = 'BUY' THEN t.quantity WHEN t.transaction_type = 'SELL' THEN -t.quantity ELSE 0 END) > 0.0001
+                ORDER BY s.asset_type_id DESC, s.ticker_symbol ASC
+            `),
+        pool.request().input('userId', sql.Int, userId).query(`
+            SELECT SUM(amount) as total
+            FROM AvailableBalances ab
+            WHERE ab.user_id = @userId
+              AND ab.update_date = (
+                SELECT MAX(update_date) FROM AvailableBalances ab2 WHERE ab2.user_id = @userId AND ab2.balance_type_id = ab.balance_type_id
+              )
+        `)
+    ]);
+
+    const priceRows = pricesRes.recordset || [];
+    const firstPrice = priceRows.length > 0 ? Number(priceRows[0].closing_price) : 10;
+    const currentPrice = priceRows.length > 0 ? Number(priceRows[priceRows.length - 1].closing_price) : 13.16;
+    const prevPrice = priceRows.length > 1 ? Number(priceRows[priceRows.length - 2].closing_price) : currentPrice;
+    const changePercent = prevPrice > 0 ? +(((currentPrice - prevPrice) / prevPrice) * 100).toFixed(2) : 0;
+    const firstDateObj = priceRows.length > 0 ? new Date(priceRows[0].date) : new Date('2024-07-15');
+    const lastDateObj = priceRows.length > 0 ? new Date(priceRows[priceRows.length - 1].date) : new Date();
+    const lastDateStr = lastDateObj.toISOString().split('T')[0];
+
+    const yearsHistory = Math.max(0.25, (lastDateObj.getTime() - firstDateObj.getTime()) / (365.25 * 86400000));
+    const historicalAnnualReturnPct = (firstPrice > 0 && currentPrice > 0)
+        ? +(((Math.pow(currentPrice / firstPrice, 1 / yearsHistory)) - 1) * 100).toFixed(2)
+        : 10.0;
+
+    // Gebruik eigen opgegeven rendement (indien ingevuld) of anders het historische rendement van WEBN
+    const customReturnOpt = options.expectedReturnPct !== undefined ? options.expectedReturnPct : customCfg.expectedReturnPct;
+    const isCustomReturn = customReturnOpt !== undefined && customReturnOpt !== null && customReturnOpt !== '' && !isNaN(parseFloat(customReturnOpt));
+    const usedAnnualReturnPct = Math.max(0, isCustomReturn ? parseFloat(customReturnOpt) : historicalAnnualReturnPct);
+
+    // 3. Huidige waarde van de Pensioen-strategie (WEBN bezit)
+    const webnTxs = webnTxRes.recordset || [];
+    let actualQty = 0;
+    let actualNetInvested = 0;
+    let actualSpentSinceStart = 0;
+    const startDt = new Date(startDateStr);
+
+    const actualTrades = webnTxs.map(tx => {
+        const q = Number(tx.quantity || 0);
+        const amt = Number(tx.total_amount || 0);
+        if (tx.transaction_type === 'BUY') {
+            actualQty += q;
+            actualNetInvested += amt;
+            if (new Date(tx.purchase_time) >= startDt) actualSpentSinceStart += amt;
+        } else if (tx.transaction_type === 'SELL') {
+            actualQty = Math.max(0, actualQty - q);
+            actualNetInvested = Math.max(0, actualNetInvested - amt);
+        }
+        return {
+            id: `pension-act-${tx.id}`,
+            txId: tx.id,
+            source: 'ACTUAL_PORTFOLIO',
+            badge: tx.transaction_type === 'BUY' ? '🛡️ Pensioen Aankoop' : 'Verkoop',
+            stockId: tx.aandeel_id,
+            ticker: 'WEBN',
+            fullTicker: tx.ticker_symbol,
+            name: webnStock.name,
+            type: tx.transaction_type === 'BUY' ? 'ACTUAL_BUY' : 'SELL',
+            quantity: q,
+            price: Number(tx.price || 0),
+            totalAmount: amt,
+            date: new Date(tx.purchase_time).toISOString().split('T')[0],
+            purchaseTime: tx.purchase_time
+        };
+    });
+
+    const actualWebnValue = +(Math.max(0, actualQty) * currentPrice).toFixed(2);
+
+    // Alle overige posities van gebruiker (ETF's en losse aandelen) zodat de gebruiker kan aanduiden welke meetellen
+    const allUserHoldings = (allUserHoldingsRes.recordset || []).map(r => {
+        const qty = Number(r.qty || 0);
+        const lp = Number(r.last_price || 0);
+        const valEur = +(qty * lp).toFixed(2);
+        const isEtf = Number(r.asset_type_id) === 2;
+        const isIncluded = includedStockIds.includes(Number(r.aandeel_id));
+        return {
+            stockId: r.aandeel_id,
+            ticker: r.ticker_symbol,
+            name: r.name,
+            isEtf,
+            isIncluded,
+            quantity: +qty.toFixed(4),
+            currentPrice: +lp.toFixed(2),
+            currentValueEur: valEur
+        };
+    });
+
+    const otherEtfsToConvert = allUserHoldings.filter(h => h.isEtf);
+    const otherEtfsTotalValueEur = +otherEtfsToConvert.reduce((s, e) => s + e.currentValueEur, 0).toFixed(2);
+    const includedHoldingsValueEur = +allUserHoldings
+        .filter(h => h.isIncluded)
+        .reduce((s, h) => s + h.currentValueEur, 0)
+        .toFixed(2);
+
+    const currentStrategyValue = +(actualWebnValue + initialCapital + includedHoldingsValueEur).toFixed(2);
+
+    // 4. Pensioen Annuiteitsformule (PMT)
+    const monthsRemaining = Math.max(1, Math.round(yearsToPension * 12));
+    const monthlyRate = Math.pow(1 + (usedAnnualReturnPct / 100), 1 / 12) - 1;
+    const futureValueOfCurrent = +(currentStrategyValue * Math.pow(1 + monthlyRate, monthsRemaining)).toFixed(2);
+    const remainingTargetNeeded = Math.max(0, targetAmount - futureValueOfCurrent);
+
+    let requiredMonthlyInvestment = 0;
+    if (remainingTargetNeeded > 0) {
+        if (monthlyRate > 0) {
+            requiredMonthlyInvestment = (remainingTargetNeeded * monthlyRate) / (Math.pow(1 + monthlyRate, monthsRemaining) - 1);
+        } else {
+            requiredMonthlyInvestment = remainingTargetNeeded / monthsRemaining;
+        }
+    }
+    requiredMonthlyInvestment = +requiredMonthlyInvestment.toFixed(2);
+
+    // 5. Minimum €200 Transactie-regel & Kooppot
+    const now = new Date();
+    const monthsElapsedInclusive = Math.max(
+        1,
+        (now.getFullYear() - startDt.getFullYear()) * 12 + (now.getMonth() - startDt.getMonth()) + 1
+    );
+    const theoreticalAccruedPot = +(monthsElapsedInclusive * requiredMonthlyInvestment).toFixed(2);
+    const availablePot = Math.max(0, +(theoreticalAccruedPot - actualSpentSinceStart).toFixed(2));
+
+    const totalBrokerCash = Number(balanceResult.recordset?.[0]?.total || 0);
+    const canBuyNow = availablePot >= minOrderAmount && currentPrice > 0;
+    let sharesToBuyNow = 0;
+    let actualInvestNow = 0;
+    if (canBuyNow) {
+        sharesToBuyNow = Math.floor(availablePot / currentPrice);
+        if (sharesToBuyNow * currentPrice < minOrderAmount) {
+            sharesToBuyNow = Math.ceil(minOrderAmount / currentPrice);
+        }
+        actualInvestNow = +(sharesToBuyNow * currentPrice).toFixed(2);
+    }
+
+    const monthsPerOrder = requiredMonthlyInvestment > 0
+        ? Math.max(1, Math.ceil(minOrderAmount / requiredMonthlyInvestment))
+        : 1;
+    const monthsUntilNextOrder = canBuyNow
+        ? 0
+        : (requiredMonthlyInvestment > 0 ? Math.ceil((minOrderAmount - availablePot) / requiredMonthlyInvestment) : 0);
+
+    const etfReservedCash = availablePot;
+    const stocksAvailableCash = Math.max(0, +(totalBrokerCash - Math.min(totalBrokerCash, etfReservedCash)).toFixed(2));
+
+    const cashAllocation = {
+        totalBrokerCash: +totalBrokerCash.toFixed(2),
+        etfReservedCash: +etfReservedCash.toFixed(2),
+        stocksAvailableCash: +stocksAvailableCash.toFixed(2),
+        monthlyEtfBudget: requiredMonthlyInvestment,
+        dailyEtfRate: +(requiredMonthlyInvestment / 30).toFixed(2),
+        etfStartDate: startDateStr,
+        daysSinceEtfStart: Math.max(0, Math.floor((now.getTime() - startDt.getTime()) / 86400000)),
+        theoreticalEtfPotAccrued: theoreticalAccruedPot,
+        actualEtfSpentSinceStart: +actualSpentSinceStart.toFixed(2),
+        explanation: canBuyNow
+            ? `Pensioen-pot (€${etfReservedCash.toFixed(2)}) heeft de minimumgrens van €${minOrderAmount} bereikt! Koop ${sharesToBuyNow}× WEBN.DE (± €${actualInvestNow.toFixed(2)}).`
+            : `Pensioen-pot staat op €${etfReservedCash.toFixed(2)} van het minimum €${minOrderAmount} per order. Nog €${Math.max(0, minOrderAmount - etfReservedCash).toFixed(2)} sparen om transactiekosten te vermijden.`
+    };
+
+    const timeline = [];
+    if (canBuyNow) {
+        const todayStr = now.toISOString().split('T')[0];
+        timeline.push({
+            id: `pension-buy-WEBN-${todayStr}`,
+            source: 'STRATEGY_SIGNAL',
+            type: 'BUY_SIGNAL',
+            status: 'OPEN_OPPORTUNITY',
+            statusBadge: `🛡️ Pensioen Aankoop (≥ €${minOrderAmount})`,
+            ticker: 'WEBN',
+            dbTicker: 'WEBN.DE',
+            name: webnStock.name,
+            stockId: webnStock.aandeel_id,
+            date: todayStr,
+            timestamp: now.getTime(),
+            signalPrice: currentPrice,
+            currentPrice,
+            shares: sharesToBuyNow,
+            totalAmount: actualInvestNow,
+            note: `Maandelijkse pensioen-inleg voor einddoel €${targetAmount.toLocaleString('nl-BE')} over ${yearsToPension}j (WEBN hist. rendement ${historicalAnnualReturnPct}%/jr).`
+        });
+    }
+
+    actualTrades.forEach(t => {
+        if (t.type === 'ACTUAL_BUY') {
+            timeline.push({
+                id: t.id,
+                source: 'ACTUAL_PORTFOLIO',
+                type: 'EXECUTED_BUY',
+                status: 'EXECUTED',
+                statusBadge: '✅ Gekocht (Pensioen)',
+                ticker: 'WEBN',
+                dbTicker: 'WEBN.DE',
+                name: webnStock.name,
+                stockId: webnStock.aandeel_id,
+                date: t.date,
+                timestamp: new Date(t.purchaseTime).getTime(),
+                signalPrice: t.price,
+                actualPrice: t.price,
+                currentPrice,
+                shares: t.quantity,
+                totalAmount: t.totalAmount,
+                executionDate: t.date,
+                isCheaper: t.price <= currentPrice
+            });
+        }
+    });
+
+    const sparklineData = priceRows.slice(-60).map(r => ({
+        date: new Date(r.date).toISOString().split('T')[0],
+        close: Number(r.closing_price),
+        macd: 0,
+        signal: 0,
+        hist: 0
+    }));
+
+    const pensionSummary = {
+        ticker: 'WEBN.DE',
+        displayTicker: 'WEBN',
+        isin: webnStock.isin || 'IE0003XJA0J9',
+        name: webnStock.name,
+        stockId: webnStock.aandeel_id,
+        targetAmount,
+        yearsToPension,
+        monthsRemaining,
+        minOrderAmount,
+        currentPrice,
+        changePercent,
+        lastDate: lastDateStr,
+        firstHistoryDate: firstDateObj.toISOString().split('T')[0],
+        historicalAnnualReturnPct,
+        usedAnnualReturnPct,
+        isCustomReturn,
+        initialCapital,
+        includedStockIds,
+        includedHoldingsValueEur,
+        actualWebnValue,
+        currentStrategyValue,
+        actualQty: +actualQty.toFixed(4),
+        actualNetInvested: +actualNetInvested.toFixed(2),
+        futureValueOfCurrent,
+        remainingTargetNeeded: +remainingTargetNeeded.toFixed(2),
+        requiredMonthlyInvestment,
+        availablePot,
+        canBuyNow,
+        sharesToBuyNow,
+        actualInvestNow,
+        monthsPerOrder,
+        monthsUntilNextOrder,
+        allUserHoldings,
+        otherEtfsToConvert,
+        otherEtfsTotalValueEur
+    };
+
+    const weBnCard = {
+        ticker: 'WEBN',
+        dbTicker: webnStock.ticker_symbol,
+        name: webnStock.name,
+        isin: webnStock.isin || 'IE0003XJA0J9',
+        stockId: webnStock.aandeel_id,
+        targetWeightPct: 100,
+        dailyRate: +(requiredMonthlyInvestment / 30).toFixed(2),
+        monthlyBudget: requiredMonthlyInvestment,
+        currentPrice,
+        changePercent,
+        lastDate: lastDateStr,
+        availablePot,
+        sharesToBuyNow,
+        actualInvestNow,
+        status: canBuyNow ? 'BUY' : 'ACCUMULATING',
+        statusBadge: canBuyNow
+            ? `🟢 KOOPKANS WEBN (${sharesToBuyNow}x = €${actualInvestNow.toFixed(2)})`
+            : `⏳ Spaarpot €${availablePot.toFixed(2)} / €${minOrderAmount} min.`,
+        statusColor: canBuyNow ? 'emerald' : 'amber',
+        sparkline: sparklineData,
+        actualPortfolio: {
+            quantity: actualQty,
+            currentValue: currentStrategyValue,
+            netInvested: actualNetInvested,
+            txCount: actualTrades.length
+        }
+    };
+
+    return {
+        etfMode: 'PENSION_SINGLE_ETF',
+        pensionSummary,
+        settings: {
+            monthlyBudget: requiredMonthlyInvestment,
+            dailyTotal: +(requiredMonthlyInvestment / 30).toFixed(2),
+            initialPot: 0,
+            startDate: startDateStr,
+            calculatedAt: new Date().toISOString()
+        },
+        activeStrategyConfig: {
+            strategyId: activeEtfStrategyRecord.strategy_id,
+            name: activeEtfStrategyRecord.name || 'Pensioen',
+            description: activeEtfStrategyRecord.description,
+            etfMode: 'PENSION_SINGLE_ETF',
+            fundingMode: userEtfSettings.etf_funding_mode || 'monthly_amount',
+            monthlyBudget: requiredMonthlyInvestment,
+            allowSelling: 'buy_only',
+            activatedAt: userEtfSettings.etf_strategy_activated_at || null
+        },
+        strategyHistory: etfStrategyHistory,
+        cashAllocation,
+        summary: {
+            totalSignals: timeline.length,
+            totalMatched: actualTrades.length,
+            cheaperCount: actualTrades.length,
+            higherCount: 0,
+            totalOpen: canBuyNow ? 1 : 0,
+            totalExpired: 0,
+            totalPot: availablePot,
+            totalMonthlyBudget: requiredMonthlyInvestment,
+            totalDailyRate: +(requiredMonthlyInvestment / 30).toFixed(2),
+            totalSimulatedValue: currentStrategyValue,
+            totalActualPortfolioValue: currentStrategyValue,
+            activeBuySignalsCount: canBuyNow ? 1 : 0,
+            hasActiveBuySignal: canBuyNow
+        },
+        etfs: [weBnCard],
+        timeline,
+        dataFreshness: {
+            lastPriceDate: lastDateStr,
+            isUpdatedToday: lastDateStr >= now.toISOString().split('T')[0]
+        }
+    };
+};
+
 const calculateEtfStrategyInternal = async (userId = 1, options = {}) => {
     try {
         const pool = await sql.connect(config);
@@ -6029,6 +6425,19 @@ const calculateEtfStrategyInternal = async (userId = 1, options = {}) => {
         try {
             if (activeEtfStrategyRecord?.parameters_json) etfParams = JSON.parse(activeEtfStrategyRecord.parameters_json);
         } catch (e) {}
+
+        // Indien de actieve ETF strategie de nieuwe Pensioen-strategie (WEBN) is:
+        if (etfParams.etfMode === 'PENSION_SINGLE_ETF' || (activeEtfStrategyRecord?.name || '').toLowerCase() === 'pensioen') {
+            return await calculatePensionEtfStrategyInternal(
+                pool,
+                userId,
+                activeEtfStrategyRecord,
+                etfParams,
+                userEtfSettings,
+                etfStrategyHistory,
+                options
+            );
+        }
 
         const monthlyBudget = parseFloat(options.monthlyBudget || userEtfSettings.etf_monthly_budget || etfParams.monthlyBudget || 450.0);
         const initialPot = parseFloat(options.initialPot || 0.0);
@@ -6682,6 +7091,9 @@ const getEtfStrategyData = async (req, res) => {
             fastLength: req.query.fastLength,
             slowLength: req.query.slowLength,
             signalLength: req.query.signalLength,
+            targetAmount: req.query.targetAmount,
+            yearsToPension: req.query.yearsToPension,
+            expectedReturnPct: req.query.expectedReturnPct,
             forceRefresh: req.query.forceRefresh === 'true'
         });
         res.json(data);

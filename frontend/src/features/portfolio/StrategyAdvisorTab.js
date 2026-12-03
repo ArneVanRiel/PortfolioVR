@@ -557,13 +557,9 @@ const StrategyAdvisorTab = () => {
   const fetchAllAdvisorData = useCallback(async (force = false) => {
     if (force) setLoading(true);
     try {
-      const budget = parseFloat(localStorage.getItem('etf_dca_monthly_budget')) || 450;
-      const pot = parseFloat(localStorage.getItem('etf_dca_initial_pot')) || 0;
-      const start = localStorage.getItem('etf_dca_start_date') || '2026-01-01';
-
       const [stocksRes, etfRes, cryptoRes, cfgRes] = await Promise.all([
         http.get(`/portfolio/strategy-advisor?userId=${uid}&currency=EUR${force ? '&forceRefresh=true' : ''}`).catch(() => ({ data: null })),
-        http.get(`/portfolio/etf-strategy?userId=${uid}&monthlyBudget=${budget}&initialPot=${pot}&startDate=${start}${force ? '&forceRefresh=true' : ''}`).catch(() => ({ data: null })),
+        http.get(`/portfolio/etf-strategy?userId=${uid}${force ? '&forceRefresh=true' : ''}`).catch(() => ({ data: null })),
         http.get(`/portfolio/crypto-strategy?userId=${uid}${force ? '&forceRefresh=true' : ''}`).catch(() => ({ data: null })),
         http.get('/strategies/my-config').catch(() => ({ data: null }))
       ]);
@@ -703,27 +699,35 @@ const StrategyAdvisorTab = () => {
       }
 
       if (sType === 'ETF') {
+        const isPension = etfData?.etfMode === 'PENSION_SINGLE_ETF' || (strat.name || '').toLowerCase() === 'pensioen';
+        const pSum = etfData?.pensionSummary;
         const reservedNow = Math.min(remainingWaterfallCash > 0 ? remainingWaterfallCash : etfReservedPot, etfReservedPot);
         remainingWaterfallCash = Math.max(0, remainingWaterfallCash - reservedNow);
-        const mBudget = budgetVal > 0 ? budgetVal : Number(etfData?.cashAllocation?.monthlyEtfBudget || 450);
+        const mBudget = isPension && pSum
+          ? Number(pSum.requiredMonthlyInvestment || 0)
+          : (budgetVal > 0 ? budgetVal : Number(etfData?.cashAllocation?.monthlyEtfBudget || 450));
         const dailyRate = +(mBudget / 30).toFixed(2);
         return {
           key: strat.active_entry_id || `cap-etf-${idx}`,
           prio,
           name: strat.name,
           type: 'ETF',
-          icon: '📈',
-          modeLabel: mode === 'monthly_amount'
+          icon: isPension ? '🛡️' : '📈',
+          modeLabel: isPension && pSum
+            ? `🛡️ Doel ${formatCurrency(pSum.targetAmount)} (${pSum.yearsToPension}j • Min. €200)`
+            : mode === 'monthly_amount'
             ? `📅 Vast bedrag (${formatCurrency(mBudget)}/mnd • €${dailyRate}/dag)`
             : mode === 'pct_total_portfolio'
             ? `📊 ${budgetVal}% van Totale Waarde`
             : `💰 ${budgetVal || 100}% van Vrije Cash`,
           directBuyEur: etfReservedPot,
-          directBuyLabel: 'Opgebouwde ETF Kooppot',
+          directBuyLabel: isPension ? 'Pensioen Kooppot (Min. €200)' : 'Opgebouwde ETF Kooppot',
           investedEur: etfInvestedVal,
           extraEur: mBudget,
-          extraLabel: 'Maandbudget',
-          summaryLine: `Pot vandaag: ${formatCurrency(etfReservedPot)} klaar voor aankoop (uit ${formatCurrency(mBudget)}/mnd) • Belegd: ${formatCurrency(etfInvestedVal)}`
+          extraLabel: isPension ? 'Benodigd / maand' : 'Maandbudget',
+          summaryLine: isPension
+            ? `Pot: ${formatCurrency(etfReservedPot)} (min. €200/order) • Benodigd: ${formatCurrency(mBudget)}/mnd • Belegd: ${formatCurrency(etfInvestedVal)}`
+            : `Pot vandaag: ${formatCurrency(etfReservedPot)} klaar voor aankoop (uit ${formatCurrency(mBudget)}/mnd) • Belegd: ${formatCurrency(etfInvestedVal)}`
         };
       }
 
@@ -1891,6 +1895,7 @@ const StrategyAdvisorTab = () => {
             </div>
           </div>
         )}
+
       </div>
 
       {/* ==========================================================================

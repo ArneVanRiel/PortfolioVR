@@ -12,13 +12,15 @@ const {
   updateUserStrategyPreferences,
   addOrUpdateActiveStrategy,
   changeActiveStrategyPriority,
-  removeActiveStrategyForUser
+  removeActiveStrategyForUser,
+  savePensionConfig
 } = require('../controllers/strategyController');
 
 // Alle routes vereisen authenticatie
 router.get('/', verifyToken, getAllStrategies);
 router.get('/my-config', verifyToken, getUserStrategyConfigAndHistory);
 router.put('/my-config', verifyToken, updateUserStrategyPreferences);
+router.put('/pension-config', verifyToken, savePensionConfig);
 router.post('/my-active', verifyToken, addOrUpdateActiveStrategy);
 router.put('/my-active/:entryId/priority', verifyToken, changeActiveStrategyPriority);
 router.delete('/my-active/:entryId', verifyToken, removeActiveStrategyForUser);

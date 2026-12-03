@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 
 const BROKERS = [
   { id: 'etoro', name: 'eToro', type: 'both', icon: 'ph-arrows-clockwise', badge: 'Rekeningoverzicht & API' },
-  { id: 'degiro', name: 'DeGiro', type: 'file', icon: 'ph-file-csv', badge: 'Rekeningoverzicht / Transacties' },
+  { id: 'degiro', name: 'DeGiro', type: 'both', icon: 'ph-arrows-clockwise', badge: 'Live API & CSV/Excel' },
   { id: 'trading212', name: 'Trading 212', type: 'file', icon: 'ph-file-csv', badge: 'CSV Export' },
   { id: 'ibkr', name: 'IBKR / Lynx', type: 'file', icon: 'ph-file-csv', badge: 'Flex Query / CSV' },
   { id: 'freedom24', name: 'Freedom24', type: 'file', icon: 'ph-file-csv', badge: 'Account Statement' },
@@ -20,6 +20,13 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
   const [userKey, setUserKey] = useState('');
   const [etoroCashInput, setEtoroCashInput] = useState('');
   const [degiroCashInput, setDegiroCashInput] = useState('');
+  // DEGIRO veilige eenmalige sessie-inlog (wordt NOOIT opgeslagen!)
+  const [degiroAuthMode, setDegiroAuthMode] = useState('credentials'); // 'credentials' | 'session_id'
+  const [degiroUsername, setDegiroUsername] = useState('');
+  const [degiroPassword, setDegiroPassword] = useState('');
+  const [degiro2faCode, setDegiro2faCode] = useState('');
+  const [degiroSessionId, setDegiroSessionId] = useState('');
+  const [degiroNeeds2fa, setDegiroNeeds2fa] = useState(false);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -202,6 +209,111 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
     } catch (err) {
       console.error('Fout bij sync:', err);
       toast.error(err.response?.data?.message || 'Synchronisatie met eToro mislukt.', { id: 'etoro-sync' });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // DeGiro Veilige Eenmalige API Sync (Wachtwoord wordt NOOIT opgeslagen!)
+  const handleSyncDegiro = async (e) => {
+    if (e) e.preventDefault();
+    if (degiroAuthMode === 'credentials' && (!degiroUsername.trim() || !degiroPassword)) {
+      toast.error('Vul je DEGIRO gebruikersnaam en wachtwoord in.');
+      return;
+    }
+    if (degiroAuthMode === 'session_id' && !degiroSessionId.trim()) {
+      toast.error('Plak je actieve DEGIRO Sessie-ID (JSESSIONID).');
+      return;
+    }
+
+    setSyncing(true);
+    try {
+      toast.loading('Veilige eenmalige verbinding maken met DEGIRO...', { id: 'degiro-sync' });
+      const payload = degiroAuthMode === 'session_id'
+        ? { sessionId: degiroSessionId.trim() }
+        : {
+            username: degiroUsername.trim(),
+            password: degiroPassword,
+            twoFactorCode: degiro2faCode.trim()
+          };
+
+      const res = await http.post('/brokers/sync-degiro', payload);
+
+      if (res.data?.status === '2fa_required') {
+        setDegiroNeeds2fa(true);
+        toast(res.data.message || 'Vul je 6-cijferige 2FA-code in.', {
+          icon: '🔐',
+          duration: 6000,
+          id: 'degiro-sync'
+        });
+        return;
+      }
+
+      if (res.data?.status === 'in_app_auth') {
+        toast(res.data.message, {
+          icon: '📱',
+          duration: 8000,
+          id: 'degiro-sync'
+        });
+        return;
+      }
+
+      // Wis direct gevoelige gegevens uit het werkgeheugen van de browser!
+      setDegiroPassword('');
+      setDegiro2faCode('');
+      setDegiroSessionId('');
+      setDegiroNeeds2fa(false);
+
+      const apiTransactions = Array.isArray(res.data?.transactions) ? res.data.transactions : [];
+      if (res.data?.detectedCash) {
+        setDetectedCash(res.data.detectedCash);
+      } else {
+        setDetectedCash(null);
+      }
+
+      if (apiTransactions.length === 0 && !res.data?.detectedCash) {
+        toast('Geen transacties gevonden op dit DEGIRO account.', { icon: 'ℹ️', id: 'degiro-sync' });
+        return;
+      }
+
+      // Duplicaatcontrole tegen bestaande transacties (zodat je net als bij CSV eerst kunt controleren)
+      const reviewed = apiTransactions.map(row => {
+        const rowDateStr = new Date(row.purchase_time).toISOString().split('T')[0];
+        const matchingTransactions = (allExistingTransactions || []).filter(t => {
+          const tDateStr = new Date(t.purchase_time).toISOString().split('T')[0];
+          return tDateStr === rowDateStr;
+        });
+
+        const exactMatch = matchingTransactions.find(t => {
+          const sameType = t.transaction_type === row.transaction_type;
+          const sameStock = (t.ticker_symbol && row.ticker && t.ticker_symbol.toUpperCase() === row.ticker.toUpperCase()) ||
+                            (t.name && row.ticker && t.name.toLowerCase().includes(row.ticker.toLowerCase())) ||
+                            (t.isin && row.isin && t.isin === row.isin);
+          const sameQty = Math.abs(parseFloat(t.quantity) - parseFloat(row.quantity)) < 0.0001;
+          const samePrice = Math.abs(parseFloat(t.price) - parseFloat(row.price)) <= 0.05;
+
+          return sameType && (sameStock || sameQty) && samePrice;
+        });
+
+        const isDuplicate = !!exactMatch;
+
+        return {
+          ...row,
+          user_id: uid,
+          _isDuplicate: isDuplicate,
+          _duplicateMatch: exactMatch,
+          _dayReferences: matchingTransactions,
+          _selected: !isDuplicate
+        };
+      });
+
+      setPreviewData(reviewed);
+      setShowReview(true);
+      toast.success(res.data?.message || `${reviewed.length} DEGIRO transacties opgehaald!`, { id: 'degiro-sync' });
+      await fetchSettings();
+    } catch (err) {
+      console.error('Fout bij DEGIRO API sync:', err);
+      toast.error(err.response?.data?.message || 'Verbinding met DEGIRO mislukt.', { id: 'degiro-sync' });
     } finally {
       setSyncing(false);
     }
@@ -944,13 +1056,15 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
       // 2. Synchroniseer gedetecteerd eToro of DeGiro cash saldo direct
       if (detectedCash && detectedCash.amount !== undefined && !isNaN(detectedCash.amount)) {
         try {
+          const cashCurr = detectedCash.currency || (selectedBroker === 'etoro' ? 'USD' : 'EUR');
+          const cashSym = cashCurr === 'USD' ? '$' : '€';
           await http.post('/brokers/credentials', {
             brokerName: detectedCash.broker || (selectedBroker === 'etoro' ? 'eToro' : 'Degiro'),
             cashBalance: detectedCash.amount,
-            cashCurrency: detectedCash.currency || 'USD',
+            cashCurrency: cashCurr,
             userId: uid
           });
-          toast.success(`Cash saldo bijgewerkt naar $ ${detectedCash.amount.toFixed(2)}!`);
+          toast.success(`Cash saldo bijgewerkt naar ${cashSym} ${detectedCash.amount.toFixed(2)}!`);
         } catch (cashErr) {
           console.warn('Kon cash saldo niet automatisch opslaan:', cashErr);
         }
@@ -1089,10 +1203,15 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 <div className="p-3.5 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-950 font-bold shadow-2xs">
                   <div className="flex items-center gap-2.5">
                     <span className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-sm shadow-xs">
-                      $
+                      {detectedCash.currency === 'EUR' ? '€' : '$'}
                     </span>
                     <div>
-                      <span>Gedetecteerd actueel eToro Cash Saldo: <strong className="text-emerald-900 text-sm font-black">$ {detectedCash.amount.toFixed(2)}</strong></span>
+                      <span>
+                        Gedetecteerd actueel {detectedCash.broker || 'Broker'} Cash Saldo:{' '}
+                        <strong className="text-emerald-900 text-sm font-black">
+                          {detectedCash.currency === 'EUR' ? '€' : '$'} {detectedCash.amount.toFixed(2)}
+                        </strong>
+                      </span>
                       <p className="text-[11px] text-emerald-700 font-normal">Wordt bij bevestigen direct doorgerekend naar je Vrije Cash & Strategie-advies.</p>
                     </div>
                   </div>
@@ -1202,10 +1321,14 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold text-gray-800">
-                          {row.transaction_type === 'DEPOSIT' || row.transaction_type === 'WITHDRAWAL' ? `$${row.quantity.toFixed(2)}` : row.quantity}
+                          {row.transaction_type === 'DEPOSIT' || row.transaction_type === 'WITHDRAWAL' || row.transaction_type === 'DIVIDEND'
+                            ? `${row.currency === 'USD' ? '$' : '€'}${Number(row.quantity || 0).toFixed(2)}`
+                            : row.quantity}
                         </td>
                         <td className="py-2.5 px-3 text-right font-bold text-gray-900">
-                          {row.transaction_type === 'DEPOSIT' || row.transaction_type === 'WITHDRAWAL' ? '-' : `$${row.price.toFixed(2)}`}
+                          {row.transaction_type === 'DEPOSIT' || row.transaction_type === 'WITHDRAWAL' || row.transaction_type === 'DIVIDEND'
+                            ? '-'
+                            : `${row.currency === 'USD' ? '$' : '€'}${Number(row.price || 0).toFixed(2)}`}
                         </td>
                       </tr>
                     ))}
@@ -1519,26 +1642,190 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* DeGiro Bestands Drag & Drop */}
-              <div className="space-y-4">
+              {/* OPTIE A: VEILIGE DEGIRO LIVE API SYNCHRONISATIE (ZOALS DELTA APP) */}
+              <div className="p-6 bg-white rounded-3xl border border-blue-200 shadow-2xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-black text-gray-900 flex items-center gap-1.5">
+                        <i className="ph-fill ph-lightning text-blue-600"></i>
+                        Optie 1: Directe DEGIRO API Synchronisatie (Delta-stijl)
+                      </h3>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        🔒 100% Veilig
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      Haalt in één keer al je DEGIRO transacties, dividenden en vrije cash op via een eenmalige sessie.
+                    </p>
+                  </div>
+
+                  {/* Schakelaar tussen Inloggen & Sessie-ID */}
+                  <div className="flex items-center bg-gray-100 p-1 rounded-xl shrink-0 self-start sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => setDegiroAuthMode('credentials')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                        degiroAuthMode === 'credentials'
+                          ? 'bg-white text-gray-900 shadow-2xs font-black'
+                          : 'text-gray-500 hover:text-gray-800'
+                      }`}
+                    >
+                      Inloggen + 2FA
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDegiroAuthMode('session_id')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                        degiroAuthMode === 'session_id'
+                          ? 'bg-white text-gray-900 shadow-2xs font-black'
+                          : 'text-gray-500 hover:text-gray-800'
+                      }`}
+                    >
+                      Sessie-ID (Zonder Wachtwoord)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Veiligheidsgarantie Banner */}
+                <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 flex items-start gap-2.5 text-[11px] text-emerald-950">
+                  <i className="ph-fill ph-shield-check text-emerald-600 text-base shrink-0 mt-0.5"></i>
+                  <div>
+                    <strong className="font-black">Veiligheidsgarantie:</strong> Je DEGIRO-wachtwoord of Sessie-ID wordt <u>nooit</u> opgeslagen in onze database. De gegevens worden enkel tijdens deze ene klik gebruikt om je transacties in het controlescherm te laden, waarna de DEGIRO-sessie direct wordt uitgelogd.
+                  </div>
+                </div>
+
+                {degiroAuthMode === 'credentials' ? (
+                  <form onSubmit={handleSyncDegiro} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-black text-gray-600 uppercase tracking-wider mb-1">
+                          DEGIRO Gebruikersnaam
+                        </label>
+                        <input
+                          type="text"
+                          value={degiroUsername}
+                          onChange={(e) => setDegiroUsername(e.target.value)}
+                          placeholder="Je DEGIRO gebruikersnaam"
+                          autoComplete="off"
+                          className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-black text-gray-600 uppercase tracking-wider mb-1">
+                          DEGIRO Wachtwoord (Eenmalig)
+                        </label>
+                        <input
+                          type="password"
+                          value={degiroPassword}
+                          onChange={(e) => setDegiroPassword(e.target.value)}
+                          placeholder="Wordt niet opgeslagen"
+                          autoComplete="new-password"
+                          className="w-full px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+                      <div className="w-full sm:w-64">
+                        <label className="block text-[11px] font-black text-gray-600 uppercase tracking-wider mb-1">
+                          2FA Authenticator Code {degiroNeeds2fa ? '(Verplicht)' : '(Indien actief)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={degiro2faCode}
+                          onChange={(e) => setDegiro2faCode(e.target.value)}
+                          placeholder="6-cijferige code (bv. 123456)"
+                          className={`w-full px-3 py-2 border rounded-xl text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 outline-none ${
+                            degiroNeeds2fa ? 'bg-amber-50 border-amber-400 text-amber-950' : 'bg-gray-50 border-gray-300'
+                          }`}
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={syncing}
+                        className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl shadow-sm text-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        <i className={`ph-bold ph-arrows-clockwise ${syncing ? 'animate-spin' : ''}`}></i>
+                        <span>{syncing ? 'Transacties ophalen...' : 'Haal DEGIRO Transacties & Cash Op'}</span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleSyncDegiro} className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-black text-gray-600 uppercase tracking-wider mb-1">
+                        Actief DEGIRO Sessie-ID (`JSESSIONID`)
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="password"
+                          value={degiroSessionId}
+                          onChange={(e) => setDegiroSessionId(e.target.value)}
+                          placeholder="Plak hier je tijdelijke JSESSIONID (bv. 9A8B7C6D...)"
+                          className="flex-1 px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-mono focus:ring-2 focus:ring-blue-500 outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={syncing}
+                          className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl shadow-sm text-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 shrink-0"
+                        >
+                          <i className={`ph-bold ph-arrows-clockwise ${syncing ? 'animate-spin' : ''}`}></i>
+                          <span>{syncing ? 'Bezig...' : 'Synchroniseer via Sessie'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-[11px] text-gray-600 space-y-1">
+                      <div className="font-bold text-gray-800">Hoe werkt Sessie-ID (zonder je wachtwoord in te vullen)?</div>
+                      <ol className="list-decimal list-inside space-y-0.5 text-gray-500">
+                        <li>Log zelf in op <strong>trader.degiro.nl</strong> in je browser.</li>
+                        <li>Druk op <strong>F12 (DevTools) → Application / Opslag → Cookies → trader.degiro.nl</strong>.</li>
+                        <li>Kopieer de waarde van <strong>JSESSIONID</strong> en plak deze hierboven.</li>
+                      </ol>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* OPTIE B: HANDMATIGE DEGIRO CSV OF EXCEL UPLOAD (VOOR GEBRUIKERS DIE GEEN API WILLEN) */}
+              <div className="p-6 bg-slate-50/80 rounded-3xl border border-gray-200 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-black text-gray-900 flex items-center gap-1.5">
+                      <i className="ph-fill ph-file-csv text-indigo-600"></i>
+                      Optie 2: Handmatig via CSV of Excel (.csv / .xlsx / .xls)
+                    </h3>
+                    <p className="text-xs text-gray-500">
+                      Liever niet via de API verbinden? Upload hier handmatig je DeGiro Rekeningoverzicht of Transacties export.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-0.5 bg-gray-200 text-gray-700 text-[10px] font-bold rounded-full shrink-0">
+                    Handmatig Bestand
+                  </span>
+                </div>
+
                 <div
                   onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
                   onDragLeave={() => setDragActive(false)}
                   onDrop={handleDrop}
-                  className={`p-8 rounded-3xl border-2 border-dashed transition-all flex flex-col items-center justify-center space-y-4 ${
-                    dragActive ? 'border-indigo-600 bg-indigo-50/50' : 'border-gray-300 bg-slate-50/50 hover:bg-slate-50'
+                  className={`p-7 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center space-y-3 ${
+                    dragActive ? 'border-indigo-600 bg-indigo-50/50' : 'border-gray-300 bg-white hover:bg-gray-50'
                   }`}
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center text-2xl shadow-inner">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center text-2xl shadow-inner">
                     <i className="ph-bold ph-upload-simple"></i>
                   </div>
 
                   <div className="text-center">
-                    <div className="font-bold text-gray-800 text-sm">
-                      Sleep je DeGiro exportbestand hierheen
+                    <div className="font-bold text-gray-800 text-xs">
+                      Sleep je DeGiro CSV of Excel exportbestand hierheen
                     </div>
-                    <div className="text-xs text-gray-400 mt-0.5">
-                      Ondersteunt Rekeningoverzicht / Transacties (.csv, .xlsx en .xls)
+                    <div className="text-[11px] text-gray-400 mt-0.5">
+                      Ondersteunt zowel Rekeningoverzicht (Account.csv/.xlsx) als Transacties (Transactions.csv/.xlsx)
                     </div>
                   </div>
 
@@ -1551,21 +1838,21 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                   />
 
                   <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow-md text-xs transition-all flex items-center gap-2"
+                    className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow-sm text-xs transition-all flex items-center gap-2"
                   >
                     <i className="ph-bold ph-folder-open"></i>
-                    Kies DeGiro Exportbestand
+                    Kies DeGiro CSV / Excel Bestand
                   </button>
                 </div>
 
-                <div className="bg-slate-50 p-4 rounded-2xl border border-gray-200 text-left text-xs text-gray-700 space-y-1.5">
-                  <div className="font-extrabold text-gray-900">Hoe download je het juiste bestand uit DeGiro?</div>
-                  <ol className="list-decimal list-inside space-y-1 text-gray-600 leading-relaxed text-[11px]">
+                <div className="bg-white p-3.5 rounded-2xl border border-gray-200 text-left text-xs text-gray-700 space-y-1">
+                  <div className="font-extrabold text-gray-900 text-[11px]">Hoe download je het bestand handmatig uit DeGiro?</div>
+                  <ol className="list-decimal list-inside space-y-0.5 text-gray-600 leading-relaxed text-[11px]">
                     <li>Log in op DeGiro via de website (<strong>trader.degiro.nl</strong>).</li>
                     <li>Ga naar <strong>Inbox → Rekeningoverzicht</strong> (of <strong>Transacties</strong>).</li>
-                    <li>Kies als begindatum een datum vóór je allereerste transactie.</li>
-                    <li>Exporteer als <strong>CSV of Excel</strong> en sleep het bestand hierboven.</li>
+                    <li>Kies de gewenste periode en klik rechtsboven op <strong>Exporteren → CSV of XLS</strong>.</li>
                   </ol>
                 </div>
               </div>

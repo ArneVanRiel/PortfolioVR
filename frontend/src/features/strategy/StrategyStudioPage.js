@@ -45,6 +45,17 @@ const StrategyStudioPage = () => {
   const [newStratMonthlyBudget, setNewStratMonthlyBudget] = useState(500);
   const [newStratAllowSelling, setNewStratAllowSelling] = useState('full_strategy');
   const [savingConfigType, setSavingConfigType] = useState('');
+
+  // Pensioen (WEBN) Calculator & Instellingen state (op Strategie Builder pagina)
+  const [pensionData, setPensionData] = useState(null);
+  const [pensionTargetAmount, setPensionTargetAmount] = useState('500000');
+  const [pensionYears, setPensionYears] = useState('35');
+  const [pensionReturnMode, setPensionReturnMode] = useState('custom'); // 'custom' | 'historical'
+  const [pensionCustomReturn, setPensionCustomReturn] = useState('8');
+  const [pensionInitialCapital, setPensionInitialCapital] = useState('0');
+  const [pensionIncludedIds, setPensionIncludedIds] = useState([]);
+  const [savingPensionCfg, setSavingPensionCfg] = useState(false);
+
   const [confirmModal, setConfirmModal] = useState({
     isOpen: false,
     title: '',
@@ -57,9 +68,10 @@ const StrategyStudioPage = () => {
 
   const fetchMyStrategyConfig = useCallback(async () => {
     try {
-      const [cfgRes, listRes] = await Promise.all([
+      const [cfgRes, listRes, etfRes] = await Promise.all([
         http.get('/strategies/my-config'),
-        http.get('/strategies')
+        http.get('/strategies'),
+        http.get(`/portfolio/etf-strategy?userId=${uid || 1}`).catch(() => ({ data: null }))
       ]);
       if (cfgRes.data) {
         setMyStrategyConfig(cfgRes.data);
@@ -85,10 +97,22 @@ const StrategyStudioPage = () => {
           setNewStratId(listRes.data[0].strategy_id);
         }
       }
+      if (etfRes?.data?.etfMode === 'PENSION_SINGLE_ETF' && etfRes.data.pensionSummary) {
+        const ps = etfRes.data.pensionSummary;
+        setPensionData(ps);
+        setPensionTargetAmount(String(ps.targetAmount || 500000));
+        setPensionYears(String(ps.yearsToPension || 35));
+        setPensionReturnMode(ps.isCustomReturn ? 'custom' : 'historical');
+        setPensionCustomReturn(String(ps.isCustomReturn ? ps.usedAnnualReturnPct : 8));
+        setPensionInitialCapital(String(ps.initialCapital || 0));
+        setPensionIncludedIds(Array.isArray(ps.includedStockIds) ? ps.includedStockIds : []);
+      } else {
+        setPensionData(null);
+      }
     } catch (err) {
       console.warn('Kon persoonlijke strategie-configuratie niet laden:', err.message);
     }
-  }, []);
+  }, [uid]);
 
   useEffect(() => {
     fetchMyStrategyConfig();
@@ -758,6 +782,260 @@ const StrategyStudioPage = () => {
                 })}
               </div>
             )}
+
+            {/* Pensioen (WEBN) Calculator & Instellingen (Op de Strategie Builder pagina!) */}
+            {pensionData && (() => {
+              const allHoldings = pensionData.allUserHoldings || [];
+              const selectedHoldingsValue = allHoldings
+                .filter(h => pensionIncludedIds.includes(Number(h.stockId)))
+                .reduce((sum, h) => sum + Number(h.currentValueEur || 0), 0);
+              const startCapNum = Math.max(0, Number(pensionInitialCapital || 0));
+              const totalCurrentStrategyVal = +(Number(pensionData.actualWebnValue || 0) + startCapNum + selectedHoldingsValue).toFixed(2);
+              const targetNum = Math.max(1000, Number(pensionTargetAmount || 500000));
+              const yearsNum = Math.max(1, Math.min(70, Number(pensionYears || 35)));
+              const usedReturnPct = pensionReturnMode === 'custom'
+                ? Math.max(0, Number(pensionCustomReturn || 0))
+                : Number(pensionData.historicalAnnualReturnPct || 10);
+              const mRate = Math.pow(1 + (usedReturnPct / 100), 1 / 12) - 1;
+              const nMonths = Math.round(yearsNum * 12);
+              const fvCurrent = totalCurrentStrategyVal * Math.pow(1 + mRate, nMonths);
+              const remainingTarget = Math.max(0, targetNum - fvCurrent);
+              const calcMonthly = remainingTarget <= 0
+                ? 0
+                : (mRate > 0 ? (remainingTarget * mRate) / (Math.pow(1 + mRate, nMonths) - 1) : remainingTarget / nMonths);
+              const monthsPerBuy = calcMonthly > 0 ? Math.max(1, Math.ceil(200 / calcMonthly)) : 0;
+
+              const toggleHoldingId = (stockId) => {
+                const sid = Number(stockId);
+                setPensionIncludedIds(prev =>
+                  prev.includes(sid) ? prev.filter(id => id !== sid) : [...prev, sid]
+                );
+              };
+
+              const selectAllEtfs = () => {
+                const etfIds = allHoldings.filter(h => h.isEtf).map(h => Number(h.stockId));
+                setPensionIncludedIds(prev => Array.from(new Set([...prev, ...etfIds])));
+              };
+
+              const handleSavePensionSettings = async (e) => {
+                e.preventDefault();
+                setSavingPensionCfg(true);
+                try {
+                  await http.put('/strategies/pension-config', {
+                    targetAmount: targetNum,
+                    yearsToPension: yearsNum,
+                    expectedReturnPct: pensionReturnMode === 'custom' ? usedReturnPct : null,
+                    initialCapital: startCapNum,
+                    includedStockIds: pensionIncludedIds,
+                    minOrderAmount: 200,
+                    calculatedMonthlyBudget: +calcMonthly.toFixed(2)
+                  });
+                  toast.success(`Pensioen-instellingen opgeslagen! Benodigde inleg: €${calcMonthly.toFixed(2)}/mnd.`);
+                  await fetchMyStrategyConfig();
+                } catch (err) {
+                  toast.error(err.response?.data?.message || 'Kon pensioen-instellingen niet opslaan.');
+                } finally {
+                  setSavingPensionCfg(false);
+                }
+              };
+
+              return (
+                <form onSubmit={handleSavePensionSettings} className="p-5 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-teal-50/40 to-white border border-emerald-200 space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-3 border-b border-emerald-200/70">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-600 text-white">
+                          🛡️ Pensioen Strategie Instellingen (WEBN.DE)
+                        </span>
+                        <span className="text-xs font-bold text-emerald-900">
+                          ISIN {pensionData.isin} · 0,07% TER · 0,12% TOB
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-600 mt-1">
+                        Stel hier je pensioendoel, verwacht rendement, startbedrag en eventuele bestaande ETF&apos;s/aandelen in. Meldingen verschijnen automatisch in je <strong>Strategie Assistent</strong> vanaf min. <strong>€ 200 per aankoop</strong>.
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingPensionCfg}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm transition-all shrink-0 disabled:opacity-50"
+                    >
+                      {savingPensionCfg ? 'Opslaan...' : '💾 Bereken & Opslaan'}
+                    </button>
+                  </div>
+
+                  {/* Invoervelden */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Gewenst Eindbedrag op Pensioen (€):</label>
+                      <input
+                        type="number"
+                        min="1000"
+                        step="1000"
+                        value={pensionTargetAmount}
+                        onChange={(e) => setPensionTargetAmount(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Jaren tot Pensioen:</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="70"
+                        value={pensionYears}
+                        onChange={(e) => setPensionYears(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Verwacht Jaarrendement (%):</label>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={pensionReturnMode}
+                          onChange={(e) => setPensionReturnMode(e.target.value)}
+                          className="px-2 py-2 bg-white border border-emerald-300 rounded-xl font-bold text-gray-800 text-[11px] outline-none"
+                        >
+                          <option value="custom">Eigen %</option>
+                          <option value="historical">WEBN Hist. ({pensionData.historicalAnnualReturnPct}%)</option>
+                        </select>
+                        {pensionReturnMode === 'custom' && (
+                          <input
+                            type="number"
+                            min="0"
+                            max="30"
+                            step="0.5"
+                            value={pensionCustomReturn}
+                            onChange={(e) => setPensionCustomReturn(e.target.value)}
+                            className="w-20 px-2.5 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Extra Startbedrag / Inleg Nu (€):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="50"
+                        value={pensionInitialCapital}
+                        onChange={(e) => setPensionInitialCapital(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Bestaande ETF's / Aandelen aanduiden die meetellen */}
+                  {allHoldings.length > 0 && (
+                    <div className="p-3.5 rounded-xl bg-white border border-emerald-200/80 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black text-gray-800">
+                          📦 Bestaande ETF&apos;s / Aandelen die meetellen voor deze Pensioen-strategie:
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={selectAllEtfs}
+                            className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-extrabold"
+                          >
+                            ✓ Selecteer alle huidige ETF&apos;s
+                          </button>
+                          {pensionIncludedIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPensionIncludedIds([])}
+                              className="px-2.5 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-[11px] font-bold"
+                            >
+                              Wis selectie
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto pt-1">
+                        {allHoldings.map(h => {
+                          const checked = pensionIncludedIds.includes(Number(h.stockId));
+                          return (
+                            <label
+                              key={h.stockId}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer transition-all ${
+                                checked
+                                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                  : h.isEtf
+                                  ? 'bg-blue-50/70 text-blue-950 border-blue-200 hover:bg-blue-100'
+                                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleHoldingId(h.stockId)}
+                                className="hidden"
+                              />
+                              <span>{h.isEtf ? '📈' : '💎'} {h.ticker}</span>
+                              <span className={checked ? 'text-emerald-100' : 'text-gray-500'}>
+                                (€{Number(h.currentValueEur).toLocaleString('nl-BE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })})
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Live Berekening Resultaat */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="p-3 rounded-xl bg-white border border-emerald-200">
+                      <span className="text-[10px] font-bold text-gray-400 block uppercase">Huidige Strategiewaarde</span>
+                      <span className="text-base font-black text-gray-900">
+                        € {totalCurrentStrategyVal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        Groeit bij {usedReturnPct}% naar €{Math.round(fvCurrent).toLocaleString('nl-BE')}
+                      </span>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-emerald-600 text-white border border-emerald-700">
+                      <span className="text-[10px] font-bold text-emerald-100 block uppercase">Benodigde Inleg / Maand</span>
+                      <span className="text-lg font-black">
+                        € {calcMonthly.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      <span className="text-[10px] text-emerald-100 block">
+                        Voor €{targetNum.toLocaleString('nl-BE')} over {yearsNum}j
+                      </span>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-white border border-emerald-200">
+                      <span className="text-[10px] font-bold text-gray-400 block uppercase">Min. €200 Orderregel</span>
+                      <span className="text-base font-black text-indigo-700">
+                        {calcMonthly >= 200
+                          ? 'Elke maand aankoop'
+                          : calcMonthly > 0
+                          ? `Om de ${monthsPerBuy} maanden`
+                          : 'Doel al bereikt!'}
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        {calcMonthly > 0 && calcMonthly < 200
+                          ? `Spaart op tot min. €200 (€${(calcMonthly * monthsPerBuy).toFixed(0)}/order)`
+                          : 'Om transactiekosten te vermijden'}
+                      </span>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-white border border-emerald-200">
+                      <span className="text-[10px] font-bold text-gray-400 block uppercase">WEBN.DE Referentie</span>
+                      <span className="text-base font-black text-gray-900">
+                        € {Number(pensionData.currentPrice).toFixed(2)}
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        Hist. CAGR: +{pensionData.historicalAnnualReturnPct}%/jr
+                      </span>
+                    </div>
+                  </div>
+                </form>
+              );
+            })()}
 
             {/* Historiek van Strategiewissels */}
             {myStrategyConfig?.strategyHistory?.length > 0 && (

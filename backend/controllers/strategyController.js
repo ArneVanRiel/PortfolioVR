@@ -183,6 +183,7 @@ const getUserStrategyConfigAndHistory = async (req, res) => {
           ua.funding_mode,
           ua.monthly_budget,
           ua.allow_selling,
+          ua.custom_config_json,
           ua.activated_at,
           ua.updated_at,
           s.name,
@@ -214,6 +215,7 @@ const getUserStrategyConfigAndHistory = async (req, res) => {
       monthly_budget: Number(row.monthly_budget || 450),
       allow_selling: row.allow_selling || 'full_strategy',
       selling_label: formatSellingLabel(row.allow_selling),
+      custom_config: parseJsonSafe(row.custom_config_json),
       activated_at: row.activated_at,
       updated_at: row.updated_at,
       parameters: parseJsonSafe(row.parameters_json),
@@ -490,6 +492,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
       funding_mode,
       monthly_budget,
       allow_selling,
+      custom_config,
       notes
     } = req.body;
 
@@ -604,6 +607,10 @@ const addOrUpdateActiveStrategy = async (req, res) => {
         WHERE user_id = @userId AND priority_order >= @prio AND id != @excludeId
       `);
 
+    const customCfgStr = custom_config && typeof custom_config === 'object'
+      ? JSON.stringify(custom_config)
+      : null;
+
     if (existingEntry) {
       oldStratId = existingEntry.strategy_id;
       oldStratName = existingEntry.old_name;
@@ -615,6 +622,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
         .input('fMode', sql.VarChar, effFundingMode)
         .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
         .input('aSell', sql.VarChar, effAllowSelling)
+        .input('cCfg', sql.NVarChar, customCfgStr)
         .query(`
           UPDATE PF_UserActiveStrategies
           SET
@@ -623,10 +631,20 @@ const addOrUpdateActiveStrategy = async (req, res) => {
             funding_mode = @fMode,
             monthly_budget = @mBudget,
             allow_selling = @aSell,
+            custom_config_json = COALESCE(@cCfg, custom_config_json),
             updated_at = GETDATE()
           WHERE id = @entryId
         `);
     } else {
+      const defaultCustomCfg = customCfgStr || (stratParams.etfMode === 'PENSION_SINGLE_ETF'
+        ? JSON.stringify({
+            targetAmount: Number(stratParams.defaultTargetAmount || 500000),
+            yearsToPension: Number(stratParams.defaultYearsToPension || 35),
+            minOrderAmount: Number(stratParams.minOrderAmount || 200),
+            startDate: new Date().toISOString().split('T')[0]
+          })
+        : null);
+
       await pool.request()
         .input('userId', sql.Int, userId)
         .input('stratId', sql.Int, strat.strategy_id)
@@ -634,11 +652,12 @@ const addOrUpdateActiveStrategy = async (req, res) => {
         .input('fMode', sql.VarChar, effFundingMode)
         .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
         .input('aSell', sql.VarChar, effAllowSelling)
+        .input('cCfg', sql.NVarChar, defaultCustomCfg)
         .query(`
           INSERT INTO PF_UserActiveStrategies
-          (user_id, strategy_id, priority_order, funding_mode, monthly_budget, allow_selling, activated_at, updated_at)
+          (user_id, strategy_id, priority_order, funding_mode, monthly_budget, allow_selling, custom_config_json, activated_at, updated_at)
           VALUES
-          (@userId, @stratId, @prio, @fMode, @mBudget, @aSell, GETDATE(), GETDATE())
+          (@userId, @stratId, @prio, @fMode, @mBudget, @aSell, @cCfg, GETDATE(), GETDATE())
         `);
     }
 
@@ -886,6 +905,99 @@ const removeActiveStrategyForUser = async (req, res) => {
   }
 };
 
+// 10. Pensioen-instellingen (eindbedrag, jaren tot pensioen, verwacht rendement, startbedrag, meetellende posities) opslaan
+const savePensionConfig = async (req, res) => {
+  try {
+    const userId = getEffectiveUserId(req);
+    const {
+      targetAmount,
+      yearsToPension,
+      expectedReturnPct,
+      initialCapital,
+      includedStockIds,
+      minOrderAmount,
+      startDate,
+      calculatedMonthlyBudget
+    } = req.body || {};
+
+    const cleanTarget = Math.max(1000, Number(targetAmount || 500000));
+    const cleanYears = Math.max(1, Math.min(70, Number(yearsToPension || 35)));
+    const cleanMinOrder = Math.max(200, Number(minOrderAmount || 200));
+    const cleanInitialCapital = Math.max(0, Number(initialCapital || 0));
+    const cleanExpectedReturnPct = (expectedReturnPct !== undefined && expectedReturnPct !== null && expectedReturnPct !== '')
+      ? Math.max(0, Math.min(50, Number(expectedReturnPct)))
+      : null;
+    const cleanIncludedIds = Array.isArray(includedStockIds)
+      ? includedStockIds.map(id => Number(id)).filter(id => !isNaN(id) && id > 0)
+      : null;
+
+    const pool = await sql.connect(config);
+
+    // Zoek de actieve Pensioen / ETF strategie van de gebruiker
+    const activeRes = await pool.request()
+      .input('userId', sql.Int, userId)
+      .query(`
+        SELECT TOP 1 ua.id, ua.strategy_id, ua.custom_config_json, ua.monthly_budget
+        FROM PF_UserActiveStrategies ua
+        INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+        WHERE ua.user_id = @userId AND ISNULL(s.strategy_type, 'STOCKS') = 'ETF'
+        ORDER BY ua.priority_order ASC
+      `);
+
+    if (activeRes.recordset.length === 0) {
+      return res.status(404).json({ message: 'Geen actieve Pensioen / ETF strategie gevonden.' });
+    }
+
+    const row = activeRes.recordset[0];
+    let existingCfg = {};
+    try {
+      if (row.custom_config_json) existingCfg = JSON.parse(row.custom_config_json);
+    } catch (e) {}
+
+    const updatedCfg = {
+      ...existingCfg,
+      targetAmount: cleanTarget,
+      yearsToPension: cleanYears,
+      expectedReturnPct: cleanExpectedReturnPct,
+      initialCapital: cleanInitialCapital,
+      includedStockIds: cleanIncludedIds !== null ? cleanIncludedIds : (existingCfg.includedStockIds || []),
+      minOrderAmount: cleanMinOrder,
+      startDate: startDate || existingCfg.startDate || new Date().toISOString().split('T')[0],
+      updatedAt: new Date().toISOString()
+    };
+
+    const nextMonthlyBudget = (calculatedMonthlyBudget !== undefined && !isNaN(Number(calculatedMonthlyBudget)))
+      ? Math.max(0, Number(calculatedMonthlyBudget))
+      : Number(row.monthly_budget || 250);
+
+    await pool.request()
+      .input('id', sql.Int, row.id)
+      .input('cfg', sql.NVarChar, JSON.stringify(updatedCfg))
+      .input('mBudget', sql.Decimal(18, 2), nextMonthlyBudget)
+      .query(`
+        UPDATE PF_UserActiveStrategies
+        SET custom_config_json = @cfg, monthly_budget = @mBudget, updated_at = GETDATE()
+        WHERE id = @id
+      `);
+
+    await normalizeAndSyncUserActiveStrategies(pool, userId);
+
+    try {
+      const { clearAdvisorCache } = require('./portfolioController');
+      if (clearAdvisorCache) clearAdvisorCache();
+    } catch (e) {}
+
+    res.json({
+      message: `Pensioen-instellingen opgeslagen (doel €${cleanTarget.toLocaleString('nl-BE')} over ${cleanYears} jaar).`,
+      custom_config: updatedCfg,
+      monthly_budget: nextMonthlyBudget
+    });
+  } catch (err) {
+    console.error('Fout bij opslaan pensioenconfig:', err);
+    res.status(500).json({ message: `Fout bij opslaan pensioendoel: ${err.message}` });
+  }
+};
+
 module.exports = {
   getAllStrategies,
   getStrategyById,
@@ -897,5 +1009,6 @@ module.exports = {
   updateUserStrategyPreferences,
   addOrUpdateActiveStrategy,
   changeActiveStrategyPriority,
-  removeActiveStrategyForUser
+  removeActiveStrategyForUser,
+  savePensionConfig
 };

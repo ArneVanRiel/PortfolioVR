@@ -91,6 +91,7 @@ const PortfolioManager = () => {
   const [availableAssetTypes, setAvailableAssetTypes] = useState([]);
   const [categoryHistories, setCategoryHistories] = useState({});
   const [selectedTypes, setSelectedTypes] = useState([]); // Empty means "Overview (alles)"
+  const [selectedStrategyPortfolio, setSelectedStrategyPortfolio] = useState('ALL'); // 'ALL' | 'PENSION' | 'STOCKS' | 'CRYPTO' | 'OTHER_ETF'
   const [loading, setLoading] = useState(true);
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -699,13 +700,29 @@ const PortfolioManager = () => {
     });
   };
 
+  const matchesStrategyPortfolio = (item) => {
+    if (!selectedStrategyPortfolio || selectedStrategyPortfolio === 'ALL') return true;
+    const ticker = String(item?.ticker || item?.ticker_symbol || '').toUpperCase().trim();
+    const isin = String(item?.isin || '').toUpperCase().trim();
+    const aType = String(item?.asset_type || '').toUpperCase().trim();
+    const isWebn = ticker === 'WEBN' || ticker === 'WEBN.DE' || isin === 'IE0003XJA0J9';
+    const isCrypto = aType.includes('CRYPTO') || ticker.endsWith('-EUR') || ticker.endsWith('-USD');
+    const isEtf = aType.includes('ETF') || aType.includes('FUND');
+
+    if (selectedStrategyPortfolio === 'PENSION') return isWebn;
+    if (selectedStrategyPortfolio === 'OTHER_ETF') return isEtf && !isWebn;
+    if (selectedStrategyPortfolio === 'CRYPTO') return isCrypto;
+    if (selectedStrategyPortfolio === 'STOCKS') return !isEtf && !isCrypto;
+    return true;
+  };
+
   // Overzicht van totalen per Broker op de huidige/gekozen datum (voor de Broker-filter knoppen & Donut)
   const brokerTotals = useMemo(() => {
     const map = new Map();
     let totalAll = 0;
 
     baseHoldingsForDate.forEach(h => {
-      if (!matchesAssetType(h.asset_type, selectedTypes)) {
+      if (!matchesAssetType(h.asset_type, selectedTypes) || !matchesStrategyPortfolio(h)) {
         return;
       }
       const brokersList = Array.isArray(h.brokers) && h.brokers.length > 0
@@ -748,7 +765,7 @@ const PortfolioManager = () => {
   // Maak de filter logica ongevoelig voor hoofdletters/kleine letters én pas de Broker-filter toe
   const filteredHoldings = useMemo(() => {
     const typeFiltered = baseHoldingsForDate.filter(h =>
-      matchesAssetType(h.asset_type, selectedTypes)
+      matchesAssetType(h.asset_type, selectedTypes) && matchesStrategyPortfolio(h)
     );
 
     if (!selectedBrokerFilter || selectedBrokerFilter === 'ALL') {
@@ -799,12 +816,15 @@ const PortfolioManager = () => {
       ...h,
       weight: totalBrokerVal > 0 ? (Number(h.value || 0) / totalBrokerVal) * 100 : 0
     }));
-  }, [baseHoldingsForDate, selectedTypes, selectedBrokerFilter]);
+  }, [baseHoldingsForDate, selectedTypes, selectedBrokerFilter, selectedStrategyPortfolio]);
   
   const filteredTransactions = useMemo(() => {
     let result = rawTransactions;
     if (selectedTypes.length > 0) {
         result = result.filter(t => matchesAssetType(t.asset_type, selectedTypes));
+    }
+    if (selectedStrategyPortfolio !== 'ALL') {
+        result = result.filter(t => matchesStrategyPortfolio(t));
     }
 
     if (chartPeriod !== 'All') {
@@ -948,6 +968,9 @@ const PortfolioManager = () => {
     if (selectedTypes.length > 0) {
       result = result.filter(t => matchesAssetType(t.asset_type, selectedTypes));
     }
+    if (selectedStrategyPortfolio !== 'ALL') {
+      result = result.filter(t => matchesStrategyPortfolio(t));
+    }
     if (transTypeFilter) {
       result = result.filter(t => t.transaction_type === transTypeFilter);
     }
@@ -980,7 +1003,7 @@ const PortfolioManager = () => {
       });
     }
     return result;
-  }, [rawTransactions, selectedTypes, transTypeFilter, transPlatformFilter, transSearch, transSort]);
+  }, [rawTransactions, selectedTypes, selectedStrategyPortfolio, transTypeFilter, transPlatformFilter, transSearch, transSort]);
 
   // Paginatie logica
   const totalTransPages = Math.ceil(processedTransactions.length / transPerPage) || 1;
@@ -2042,6 +2065,38 @@ const PortfolioManager = () => {
                 </button>
               );
             })}
+
+            {/* Strategie als apart portfolio / Totaalbeeld */}
+            {activeTab !== 'advisor' && (
+              <div className="pt-3 mt-2 border-t border-gray-200/80 space-y-0.5">
+                <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-gray-400">
+                  Portefeuille View
+                </div>
+                {[
+                  { id: 'ALL', label: '🌐 Totaalbeeld (Alles)' },
+                  { id: 'PENSION', label: '🛡️ Pensioen (WEBN)' },
+                  { id: 'STOCKS', label: '💎 Losse Aandelen' },
+                  { id: 'OTHER_ETF', label: "📦 Overige ETF's" },
+                  { id: 'CRYPTO', label: '🪙 Crypto Strategie' }
+                ].map(opt => {
+                  const isSel = selectedStrategyPortfolio === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSelectedStrategyPortfolio(opt.id)}
+                      className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
+                        isSel
+                          ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                          : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Onderste vaste sectie: Valuta + Synchroniseer + Brokers (Altijd direct zichtbaar in viewport!) */}
@@ -2215,6 +2270,29 @@ const PortfolioManager = () => {
 
         {/* Rechtse deel: Inhoud van de pagina */}
         <div className="flex-1 min-w-0 w-full space-y-5">
+          {/* Sub-portfolio Indicator wanneer een specifieke strategie-portefeuille gekozen is */}
+          {selectedStrategyPortfolio !== 'ALL' && activeTab !== 'advisor' && (
+            <div className="bg-emerald-50/90 border border-emerald-200 px-4 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 font-bold text-emerald-950">
+                <span>
+                  Je bekijkt nu het aparte strategie-portfolio:{' '}
+                  <strong className="font-black">
+                    {selectedStrategyPortfolio === 'PENSION' && '🛡️ Pensioen (WEBN.DE)'}
+                    {selectedStrategyPortfolio === 'STOCKS' && '💎 Losse Aandelen Strategie'}
+                    {selectedStrategyPortfolio === 'OTHER_ETF' && "📦 Overige ETF's (Om te zetten naar WEBN)"}
+                    {selectedStrategyPortfolio === 'CRYPTO' && '🪙 Crypto Strategie'}
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedStrategyPortfolio('ALL')}
+                className="px-3 py-1 bg-white hover:bg-emerald-100 text-emerald-900 font-black rounded-xl border border-emerald-300 transition-colors shrink-0"
+              >
+                🌐 Terug naar Totaalbeeld
+              </button>
+            </div>
+          )}
           {/* Actiebalk voor transactions of dividends */}
           {['transactions', 'dividends'].includes(activeTab) && (
             <div className="bg-white p-3 sm:p-4 rounded-2xl border border-gray-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-3">

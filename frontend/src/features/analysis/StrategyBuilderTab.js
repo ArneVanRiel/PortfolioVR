@@ -1470,36 +1470,36 @@ const StrategyBuilderTab = ({ initialStrategyToEdit, onStrategySaved, onOpenBack
       </div>
 
       {/* 5. Test Resultaat Kaart (indien gesimuleerd) */}
-      {testResult && testResult.kpis && (
+      {testResult && testResult.kpis && testResult.kpis.totalReturnPct !== undefined && testResult.kpis.totalProfit !== undefined && (
         <div className="bg-gradient-to-br from-emerald-500 to-teal-700 rounded-2xl p-6 text-white shadow-md animate-fade-in">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 pb-3 border-b border-white/20">
             <div>
               <span className="text-xs font-bold text-emerald-200 uppercase tracking-widest">Testresultaat over 10-Jarige Beurshistorie</span>
               <h3 className="text-xl font-extrabold text-white">
-                Verwacht Rendement: +{testResult.kpis.totalReturnPct.toFixed(1)}% (+€ {testResult.kpis.totalProfit.toLocaleString('nl-NL', { maximumFractionDigits: 0 })})
+                Verwacht Rendement: +{Number(testResult.kpis.totalReturnPct || 0).toFixed(1)}% (+€ {Number(testResult.kpis.totalProfit || 0).toLocaleString('nl-NL', { maximumFractionDigits: 0 })})
               </h3>
             </div>
             <span className="px-3 py-1 bg-white/20 rounded-lg text-xs font-bold text-white border border-white/30">
-              {testResult.kpis.totalTrades} Orders Gesimuleerd
+              {testResult.kpis.totalTrades ?? 0} Orders Gesimuleerd
             </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-white">
             <div className="bg-white/10 p-3 rounded-xl border border-white/15">
               <span className="text-[10px] uppercase font-bold text-emerald-200">XIRR / Jaar</span>
-              <div className="text-lg font-black">{testResult.kpis.xirrPct != null ? `${testResult.kpis.xirrPct >= 0 ? '+' : ''}${testResult.kpis.xirrPct.toFixed(1)}%` : '-'}</div>
+              <div className="text-lg font-black">{testResult.kpis.xirrPct != null ? `${Number(testResult.kpis.xirrPct) >= 0 ? '+' : ''}${Number(testResult.kpis.xirrPct).toFixed(1)}%` : '-'}</div>
             </div>
             <div className="bg-white/10 p-3 rounded-xl border border-white/15">
               <span className="text-[10px] uppercase font-bold text-emerald-200">Win Rate</span>
-              <div className="text-lg font-black">{testResult.kpis.winRate.toFixed(0)}%</div>
+              <div className="text-lg font-black">{Number(testResult.kpis.winRate || 0).toFixed(0)}%</div>
             </div>
             <div className="bg-white/10 p-3 rounded-xl border border-white/15">
               <span className="text-[10px] uppercase font-bold text-emerald-200">Max Drawdown</span>
-              <div className="text-lg font-black text-rose-200">-{testResult.kpis.maxDrawdownPct.toFixed(1)}%</div>
+              <div className="text-lg font-black text-rose-200">-{Number(testResult.kpis.maxDrawdownPct || 0).toFixed(1)}%</div>
             </div>
             <div className="bg-white/10 p-3 rounded-xl border border-white/15">
               <span className="text-[10px] uppercase font-bold text-emerald-200">vs S&amp;P 500</span>
-              <div className="text-lg font-black">{testResult.kpis.outperformanceVsSp500 >= 0 ? '+' : ''}{testResult.kpis.outperformanceVsSp500.toFixed(1)}%</div>
+              <div className="text-lg font-black">{Number(testResult.kpis.outperformanceVsSp500 || 0) >= 0 ? '+' : ''}{Number(testResult.kpis.outperformanceVsSp500 || 0).toFixed(1)}%</div>
             </div>
           </div>
         </div>
