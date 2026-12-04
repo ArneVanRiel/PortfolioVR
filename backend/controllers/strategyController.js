@@ -203,24 +203,28 @@ const getUserStrategyConfigAndHistory = async (req, res) => {
       try { return JSON.parse(str); } catch { return null; }
     };
 
-    const activeStrategies = (activeRes.recordset || []).map(row => ({
-      active_entry_id: row.active_entry_id,
-      strategy_id: row.strategy_id,
-      name: row.name,
-      description: row.description,
-      strategy_type: (row.strategy_type || 'STOCKS').toUpperCase(),
-      priority_order: row.priority_order,
-      funding_mode: row.funding_mode || 'available_cash',
-      funding_label: formatFundingLabel(row.funding_mode, row.monthly_budget),
-      monthly_budget: Number(row.monthly_budget || 450),
-      allow_selling: row.allow_selling || 'full_strategy',
-      selling_label: formatSellingLabel(row.allow_selling),
-      custom_config: parseJsonSafe(row.custom_config_json),
-      activated_at: row.activated_at,
-      updated_at: row.updated_at,
-      parameters: parseJsonSafe(row.parameters_json),
-      performance_summary: parseJsonSafe(row.performance_summary_json)
-    }));
+    const activeStrategies = (activeRes.recordset || []).map(row => {
+      const customCfg = parseJsonSafe(row.custom_config_json);
+      return {
+        active_entry_id: row.active_entry_id,
+        strategy_id: row.strategy_id,
+        name: customCfg?.goalName || row.name,
+        base_strategy_name: row.name,
+        description: row.description,
+        strategy_type: (row.strategy_type || 'STOCKS').toUpperCase(),
+        priority_order: row.priority_order,
+        funding_mode: row.funding_mode || 'available_cash',
+        funding_label: formatFundingLabel(row.funding_mode, row.monthly_budget),
+        monthly_budget: Number(row.monthly_budget || 450),
+        allow_selling: row.allow_selling || 'full_strategy',
+        selling_label: formatSellingLabel(row.allow_selling),
+        custom_config: customCfg,
+        activated_at: row.activated_at,
+        updated_at: row.updated_at,
+        parameters: parseJsonSafe(row.parameters_json),
+        performance_summary: parseJsonSafe(row.performance_summary_json)
+      };
+    });
 
     const activeStockStrategy = activeStrategies.find(s => s.strategy_type === 'STOCKS') || null;
     const activeEtfStrategy = activeStrategies.find(s => s.strategy_type === 'ETF') || null;
@@ -905,11 +909,14 @@ const removeActiveStrategyForUser = async (req, res) => {
   }
 };
 
-// 10. Pensioen-instellingen (eindbedrag, jaren tot pensioen, verwacht rendement, startbedrag, meetellende posities) opslaan
+// 10. Pensioen / WEBN-doel instellingen (eindbedrag, jaren, verwacht rendement, startbedrag, meetellende posities) opslaan
 const savePensionConfig = async (req, res) => {
   try {
     const userId = getEffectiveUserId(req);
     const {
+      active_entry_id,
+      createNewGoal,
+      goalName,
       targetAmount,
       yearsToPension,
       expectedReturnPct,
@@ -930,22 +937,80 @@ const savePensionConfig = async (req, res) => {
     const cleanIncludedIds = Array.isArray(includedStockIds)
       ? includedStockIds.map(id => Number(id)).filter(id => !isNaN(id) && id > 0)
       : null;
+    const cleanGoalName = goalName ? String(goalName).trim() : null;
 
     const pool = await sql.connect(config);
 
-    // Zoek de actieve Pensioen / ETF strategie van de gebruiker
-    const activeRes = await pool.request()
-      .input('userId', sql.Int, userId)
-      .query(`
-        SELECT TOP 1 ua.id, ua.strategy_id, ua.custom_config_json, ua.monthly_budget
-        FROM PF_UserActiveStrategies ua
-        INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
-        WHERE ua.user_id = @userId AND ISNULL(s.strategy_type, 'STOCKS') = 'ETF'
-        ORDER BY ua.priority_order ASC
-      `);
+    // Als de gebruiker een NIEUW WEBN-doel (bv. "Kind 1") aanmaakt:
+    if (createNewGoal) {
+      const stratRes = await pool.request().query(`SELECT TOP 1 strategy_id FROM PF_Strategies WHERE name = 'Pensioen' OR strategy_type = 'ETF' ORDER BY CASE WHEN name = 'Pensioen' THEN 0 ELSE 1 END, strategy_id ASC`);
+      const stratId = stratRes.recordset?.[0]?.strategy_id || 4;
+      const maxPrioRes = await pool.request().input('userId', sql.Int, userId).query('SELECT ISNULL(MAX(priority_order), 0) AS maxPrio FROM PF_UserActiveStrategies WHERE user_id = @userId');
+      const nextPrio = Number(maxPrioRes.recordset?.[0]?.maxPrio || 0) + 1;
+
+      const newCfg = {
+        goalName: cleanGoalName || `WEBN Doel #${nextPrio}`,
+        targetAmount: cleanTarget,
+        yearsToPension: cleanYears,
+        expectedReturnPct: cleanExpectedReturnPct,
+        initialCapital: cleanInitialCapital,
+        includedStockIds: cleanIncludedIds || [],
+        minOrderAmount: cleanMinOrder,
+        startDate: startDate || new Date().toISOString().split('T')[0],
+        updatedAt: new Date().toISOString()
+      };
+
+      const nextMonthlyBudget = (calculatedMonthlyBudget !== undefined && !isNaN(Number(calculatedMonthlyBudget)))
+        ? Math.max(0, Number(calculatedMonthlyBudget))
+        : 100;
+
+      const insRes = await pool.request()
+        .input('userId', sql.Int, userId)
+        .input('stratId', sql.Int, stratId)
+        .input('prio', sql.Int, nextPrio)
+        .input('mBudget', sql.Decimal(18, 2), nextMonthlyBudget)
+        .input('cfg', sql.NVarChar, JSON.stringify(newCfg))
+        .query(`
+          INSERT INTO PF_UserActiveStrategies (user_id, strategy_id, priority_order, funding_mode, monthly_budget, allow_selling, custom_config_json, activated_at, updated_at)
+          OUTPUT INSERTED.id
+          VALUES (@userId, @stratId, @prio, 'monthly_amount', @mBudget, 'buy_only', @cfg, GETDATE(), GETDATE())
+        `);
+
+      await normalizeAndSyncUserActiveStrategies(pool, userId);
+      try {
+        const { clearAdvisorCache } = require('./portfolioController');
+        if (clearAdvisorCache) clearAdvisorCache();
+      } catch (e) {}
+
+      return res.json({
+        message: `Nieuw WEBN-doel "${newCfg.goalName}" aangemaakt (€${cleanTarget.toLocaleString('nl-BE')} over ${cleanYears} jaar)!`,
+        active_entry_id: insRes.recordset[0].id,
+        custom_config: newCfg,
+        monthly_budget: nextMonthlyBudget
+      });
+    }
+
+    // Bestaand doel bijwerken (op active_entry_id of eerste actieve ETF-strategie)
+    let activeRes;
+    if (active_entry_id) {
+      activeRes = await pool.request()
+        .input('entryId', sql.Int, Number(active_entry_id))
+        .input('userId', sql.Int, userId)
+        .query(`SELECT TOP 1 id, strategy_id, custom_config_json, monthly_budget FROM PF_UserActiveStrategies WHERE id = @entryId AND user_id = @userId`);
+    } else {
+      activeRes = await pool.request()
+        .input('userId', sql.Int, userId)
+        .query(`
+          SELECT TOP 1 ua.id, ua.strategy_id, ua.custom_config_json, ua.monthly_budget
+          FROM PF_UserActiveStrategies ua
+          INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+          WHERE ua.user_id = @userId AND ISNULL(s.strategy_type, 'STOCKS') = 'ETF'
+          ORDER BY ua.priority_order ASC
+        `);
+    }
 
     if (activeRes.recordset.length === 0) {
-      return res.status(404).json({ message: 'Geen actieve Pensioen / ETF strategie gevonden.' });
+      return res.status(404).json({ message: 'Geen actieve Pensioen / WEBN strategie gevonden.' });
     }
 
     const row = activeRes.recordset[0];
@@ -956,6 +1021,7 @@ const savePensionConfig = async (req, res) => {
 
     const updatedCfg = {
       ...existingCfg,
+      ...(cleanGoalName ? { goalName: cleanGoalName } : {}),
       targetAmount: cleanTarget,
       yearsToPension: cleanYears,
       expectedReturnPct: cleanExpectedReturnPct,
@@ -988,7 +1054,8 @@ const savePensionConfig = async (req, res) => {
     } catch (e) {}
 
     res.json({
-      message: `Pensioen-instellingen opgeslagen (doel €${cleanTarget.toLocaleString('nl-BE')} over ${cleanYears} jaar).`,
+      message: `Instellingen voor "${updatedCfg.goalName || 'Pensioen'}" opgeslagen (€${cleanTarget.toLocaleString('nl-BE')} over ${cleanYears} jaar).`,
+      active_entry_id: row.id,
       custom_config: updatedCfg,
       monthly_budget: nextMonthlyBudget
     });

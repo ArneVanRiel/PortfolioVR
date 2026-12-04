@@ -22,8 +22,10 @@ const HeaderBalanceDisplay = () => {
   const [newAccAmount, setNewAccAmount] = useState('');
   const [newAccPurpose, setNewAccPurpose] = useState('EMERGENCY_BUFFER');
   const [newAccInclude, setNewAccInclude] = useState(false);
+  const [newAccBufferMode, setNewAccBufferMode] = useState('MULTIPLIER'); // 'MULTIPLIER' | 'FIXED'
   const [newAccMonthlyExpenses, setNewAccMonthlyExpenses] = useState('1500');
   const [newAccBufferMonths, setNewAccBufferMonths] = useState('6');
+  const [newAccFixedBuffer, setNewAccFixedBuffer] = useState('5000');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const isIncognito = useIncognito();
@@ -135,13 +137,16 @@ const HeaderBalanceDisplay = () => {
     setLoading(true);
     setError('');
     try {
+      const hasBuf = newAccPurpose === 'EMERGENCY_BUFFER' || newAccPurpose === 'DAILY_EXPENSES';
       const res = await http.post('/balance/available/accounts', {
         name: newAccName.trim(),
         amount: parseFloat(newAccAmount || 0) || 0,
         purpose: newAccPurpose,
         include_in_investable: newAccInclude,
-        monthly_fixed_expenses: newAccPurpose === 'EMERGENCY_BUFFER' ? (parseFloat(newAccMonthlyExpenses || 0) || 0) : 0,
-        buffer_months: newAccPurpose === 'EMERGENCY_BUFFER' ? (parseInt(newAccBufferMonths || 6, 10) || 6) : 6
+        buffer_mode: hasBuf ? newAccBufferMode : 'MULTIPLIER',
+        monthly_fixed_expenses: hasBuf && newAccBufferMode === 'MULTIPLIER' ? (parseFloat(newAccMonthlyExpenses || 0) || 0) : 0,
+        buffer_months: hasBuf && newAccBufferMode === 'MULTIPLIER' ? (parseInt(newAccBufferMonths || 6, 10) || 6) : 6,
+        fixed_buffer_amount: hasBuf && newAccBufferMode === 'FIXED' ? (parseFloat(newAccFixedBuffer || 0) || 0) : 0
       });
       setAccounts(res.data?.accounts || []);
       setNewAccName('');
@@ -171,12 +176,29 @@ const HeaderBalanceDisplay = () => {
     }
   };
 
-  // Bereken live totalen in de modal
+  // Bereken live totalen in de modal (exacte globale buffer- vs. belegbaar-regel)
+  const getAccountRequiredBuffer = (a) => {
+    const hasBuf = a.purpose === 'EMERGENCY_BUFFER' || a.purpose === 'DAILY_EXPENSES';
+    const mode = (a.buffer_mode || 'MULTIPLIER').toUpperCase();
+    const fixedVal = parseFloat(a.fixed_buffer_amount) || 0;
+    const mExp = parseFloat(a.monthly_fixed_expenses) || 0;
+    const mMonths = parseInt(a.buffer_months, 10) || 6;
+    if (!hasBuf && fixedVal <= 0 && mExp <= 0) return 0;
+    return mode === 'FIXED' ? Math.max(0, fixedVal) : Math.max(0, mExp * mMonths);
+  };
+
   const modalAllCashTotal = accounts.reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
-  const modalInvestableTotal = accounts
-    .filter(a => a.include_in_investable)
-    .reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
-  const modalBufferTotal = modalAllCashTotal - modalInvestableTotal;
+  const modalEligibleCashPool = accounts.reduce((sum, a) => {
+    const hasBuf = a.purpose === 'EMERGENCY_BUFFER' || a.purpose === 'DAILY_EXPENSES' || getAccountRequiredBuffer(a) > 0;
+    return (a.include_in_investable || hasBuf) ? sum + (parseFloat(a.amount) || 0) : sum;
+  }, 0);
+  const modalTotalRequiredBuffers = accounts.reduce((sum, a) => {
+    const hasBuf = a.purpose === 'EMERGENCY_BUFFER' || a.purpose === 'DAILY_EXPENSES' || getAccountRequiredBuffer(a) > 0;
+    return (a.include_in_investable || hasBuf) ? sum + getAccountRequiredBuffer(a) : sum;
+  }, 0);
+  const modalInvestableTotal = Math.max(0, +(modalEligibleCashPool - modalTotalRequiredBuffers).toFixed(2));
+  const modalBufferShortfall = Math.max(0, +(modalTotalRequiredBuffers - modalEligibleCashPool).toFixed(2));
+  const modalBufferTotal = modalTotalRequiredBuffers > 0 ? modalTotalRequiredBuffers : (modalAllCashTotal - modalInvestableTotal);
 
   const handleSubmitUpdate = async () => {
     setLoading(true);
@@ -186,8 +208,10 @@ const HeaderBalanceDisplay = () => {
         accounts: accounts.map(a => ({
           ...a,
           amount: parseFloat(a.amount) || 0,
+          buffer_mode: a.buffer_mode || 'MULTIPLIER',
           monthly_fixed_expenses: parseFloat(a.monthly_fixed_expenses) || 0,
-          buffer_months: parseInt(a.buffer_months, 10) || 6
+          buffer_months: parseInt(a.buffer_months, 10) || 6,
+          fixed_buffer_amount: parseFloat(a.fixed_buffer_amount) || 0
         }))
       });
       handleCloseModal();
@@ -273,18 +297,29 @@ const HeaderBalanceDisplay = () => {
                 </span>
               </div>
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl">
-                <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">🛡️ Noodbuffer / Niet Beleggen</span>
+                <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">🛡️ Vereiste Buffers Samen</span>
                 <span className="text-base font-black text-amber-900">
                   € {modalBufferTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl">
-                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">📈 Belegbaar Investeringsbedrag</span>
+                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">📈 Netto Belegbaar Cash</span>
                 <span className="text-base font-black text-emerald-700">
                   € {modalInvestableTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
             </div>
+
+            {modalBufferShortfall > 0 ? (
+              <div className="p-3 mb-4 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 font-bold">
+                ⚠️ <strong>Buffertekort van € {modalBufferShortfall.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}:</strong>{' '}
+                Je totale meerekenende cash (€ {modalEligibleCashPool.toLocaleString('nl-BE', { minimumFractionDigits: 2 })}) is lager dan je vereiste buffers (€ {modalTotalRequiredBuffers.toLocaleString('nl-BE', { minimumFractionDigits: 2 })}). Vul dit aan door te sparen of maak € {modalBufferShortfall.toLocaleString('nl-BE', { minimumFractionDigits: 2 })} vrij door aandelen te verkopen.
+              </div>
+            ) : modalTotalRequiredBuffers > 0 && (
+              <div className="p-2.5 mb-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-[11px] text-emerald-900 font-bold">
+                ✓ <strong>Buffers gewaarborgd:</strong> Je totale cash (€ {modalEligibleCashPool.toLocaleString('nl-BE', { minimumFractionDigits: 2 })}) dekt je vereiste buffers (€ {modalTotalRequiredBuffers.toLocaleString('nl-BE', { minimumFractionDigits: 2 })}), dus er hoeft niets verkocht te worden. Overschot beschikbaar om te beleggen: <strong>€ {modalInvestableTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2 })}</strong>.
+              </div>
+            )}
 
             {/* Knop om nieuw cash-item toe te voegen */}
             <div className="flex items-center justify-between mb-3">
@@ -341,29 +376,64 @@ const HeaderBalanceDisplay = () => {
                   </div>
                 </div>
 
-                {newAccPurpose === 'EMERGENCY_BUFFER' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 bg-amber-50 rounded-xl border border-amber-200">
-                    <div>
-                      <label className="block font-bold text-amber-900 mb-1">Vaste maandelijkse kosten (€/mnd):</label>
-                      <input
-                        type="number"
-                        step="50"
-                        value={newAccMonthlyExpenses}
-                        onChange={(e) => setNewAccMonthlyExpenses(e.target.value)}
-                        className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
-                      />
+                {(newAccPurpose === 'EMERGENCY_BUFFER' || newAccPurpose === 'DAILY_EXPENSES') && (
+                  <div className="p-2.5 bg-amber-50 rounded-xl border border-amber-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-900">Buffer berekening:</span>
+                      <div className="inline-flex rounded-lg bg-white p-0.5 border border-amber-200">
+                        <button
+                          type="button"
+                          onClick={() => setNewAccBufferMode('MULTIPLIER')}
+                          className={`px-2 py-0.5 rounded-md font-bold text-[11px] ${newAccBufferMode === 'MULTIPLIER' ? 'bg-amber-500 text-white' : 'text-amber-900'}`}
+                        >
+                          Maanden × Bedrag
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewAccBufferMode('FIXED')}
+                          className={`px-2 py-0.5 rounded-md font-bold text-[11px] ${newAccBufferMode === 'FIXED' ? 'bg-amber-500 text-white' : 'text-amber-900'}`}
+                        >
+                          Vast Bedrag (€)
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block font-bold text-amber-900 mb-1">Aantal maanden buffer (bv. 6×):</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="36"
-                        value={newAccBufferMonths}
-                        onChange={(e) => setNewAccBufferMonths(e.target.value)}
-                        className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
-                      />
-                    </div>
+
+                    {newAccBufferMode === 'MULTIPLIER' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-bold text-amber-900 mb-1">Vaste maandelijkse kosten (€/mnd):</label>
+                          <input
+                            type="number"
+                            step="50"
+                            value={newAccMonthlyExpenses}
+                            onChange={(e) => setNewAccMonthlyExpenses(e.target.value)}
+                            className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-amber-900 mb-1">Aantal maanden buffer (bv. 1× of 6×):</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="36"
+                            value={newAccBufferMonths}
+                            onChange={(e) => setNewAccBufferMonths(e.target.value)}
+                            className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-bold text-amber-900 mb-1">Vast vereist bufferbedrag (€):</label>
+                        <input
+                          type="number"
+                          step="100"
+                          value={newAccFixedBuffer}
+                          onChange={(e) => setNewAccFixedBuffer(e.target.value)}
+                          className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -391,11 +461,11 @@ const HeaderBalanceDisplay = () => {
             <div className="space-y-3">
               {accounts.map(acc => {
                 const isBroker = Boolean(acc.is_auto_broker);
-                const isEmergency = acc.purpose === 'EMERGENCY_BUFFER';
-                const reqBuffer = isEmergency && Number(acc.monthly_fixed_expenses || 0) > 0
-                  ? Number(acc.monthly_fixed_expenses) * Number(acc.buffer_months || 6)
-                  : 0;
+                const hasBufferSection = acc.purpose === 'EMERGENCY_BUFFER' || acc.purpose === 'DAILY_EXPENSES';
+                const accBufMode = (acc.buffer_mode || 'MULTIPLIER').toUpperCase();
+                const reqBuffer = getAccountRequiredBuffer(acc);
                 const bufferPct = reqBuffer > 0 ? Math.min(100, Math.round((Number(acc.amount || 0) / reqBuffer) * 100)) : 0;
+                const diffFromReq = +(Number(acc.amount || 0) - reqBuffer).toFixed(2);
 
                 return (
                   <div
@@ -476,49 +546,83 @@ const HeaderBalanceDisplay = () => {
                       </select>
                     </div>
 
-                    {/* Noodbuffer instelling (bijv. 6x maand vaste kosten) */}
-                    {isEmergency && (
+                    {/* Buffer instelling: x maanden vaste kosten OF vast bedrag */}
+                    {hasBufferSection && (
                       <div className="p-2.5 rounded-xl bg-white border border-amber-200 space-y-2 text-[11px]">
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <span className="text-gray-500 font-bold block">Vaste kosten / maand (€):</span>
-                            <input
-                              type="number"
-                              step="50"
-                              value={acc.monthly_fixed_expenses || ''}
-                              onChange={(e) => handleAccountFieldChange(acc.account_id, 'monthly_fixed_expenses', e.target.value)}
-                              placeholder="bv. 1500"
-                              className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
-                            />
-                          </div>
-                          <div>
-                            <span className="text-gray-500 font-bold block">Aantal maanden buffer:</span>
-                            <input
-                              type="number"
-                              min="1"
-                              max="36"
-                              value={acc.buffer_months || 6}
-                              onChange={(e) => handleAccountFieldChange(acc.account_id, 'buffer_months', e.target.value)}
-                              className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
-                            />
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-amber-900">Bufferdoel:</span>
+                          <div className="inline-flex rounded-lg bg-amber-50 p-0.5 border border-amber-200">
+                            <button
+                              type="button"
+                              onClick={() => handleAccountFieldChange(acc.account_id, 'buffer_mode', 'MULTIPLIER')}
+                              className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${accBufMode === 'MULTIPLIER' ? 'bg-amber-500 text-white' : 'text-amber-900'}`}
+                            >
+                              Maanden × Bedrag
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAccountFieldChange(acc.account_id, 'buffer_mode', 'FIXED')}
+                              className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${accBufMode === 'FIXED' ? 'bg-amber-500 text-white' : 'text-amber-900'}`}
+                            >
+                              Vast Bedrag (€)
+                            </button>
                           </div>
                         </div>
+
+                        {accBufMode === 'MULTIPLIER' ? (
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <span className="text-gray-500 font-bold block">Vaste kosten / maand (€):</span>
+                              <input
+                                type="number"
+                                step="50"
+                                value={acc.monthly_fixed_expenses || ''}
+                                onChange={(e) => handleAccountFieldChange(acc.account_id, 'monthly_fixed_expenses', e.target.value)}
+                                placeholder="bv. 1500"
+                                className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
+                              />
+                            </div>
+                            <div>
+                              <span className="text-gray-500 font-bold block">Aantal maanden (bv. 1× of 6×):</span>
+                              <input
+                                type="number"
+                                min="1"
+                                max="36"
+                                value={acc.buffer_months || 6}
+                                onChange={(e) => handleAccountFieldChange(acc.account_id, 'buffer_months', e.target.value)}
+                                className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <span className="text-gray-500 font-bold block">Vast vereist bufferbedrag (€):</span>
+                            <input
+                              type="number"
+                              step="100"
+                              value={acc.fixed_buffer_amount || ''}
+                              onChange={(e) => handleAccountFieldChange(acc.account_id, 'fixed_buffer_amount', e.target.value)}
+                              placeholder="bv. 5000"
+                              className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
+                            />
+                          </div>
+                        )}
 
                         {reqBuffer > 0 && (
                           <div>
                             <div className="flex items-center justify-between font-bold mb-1">
                               <span className="text-amber-900">
-                                Doel: {acc.buffer_months}× €{Number(acc.monthly_fixed_expenses).toLocaleString('nl-BE')} = €{reqBuffer.toLocaleString('nl-BE')}
+                                Vereist: €{reqBuffer.toLocaleString('nl-BE')}
                               </span>
-                              <span className={Number(acc.amount) >= reqBuffer ? 'text-emerald-700' : 'text-amber-700'}>
-                                {Number(acc.amount) >= reqBuffer
-                                  ? `✓ Op orde (+€${(Number(acc.amount) - reqBuffer).toLocaleString('nl-BE')})`
-                                  : `${bufferPct}% (nog €${(reqBuffer - Number(acc.amount)).toLocaleString('nl-BE')} tekort)`}
+                              <span className={diffFromReq >= 0 ? 'text-emerald-700' : 'text-amber-700'}>
+                                {diffFromReq >= 0
+                                  ? `✓ Overschot: +€${diffFromReq.toLocaleString('nl-BE')} (telt bij belegbaar!)`
+                                  : `${bufferPct}% (tekort op rekening: -€${Math.abs(diffFromReq).toLocaleString('nl-BE')})`}
                               </span>
                             </div>
                             <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full ${Number(acc.amount) >= reqBuffer ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                                className={`h-full rounded-full ${diffFromReq >= 0 ? 'bg-emerald-500' : 'bg-amber-500'}`}
                                 style={{ width: `${bufferPct}%` }}
                               />
                             </div>

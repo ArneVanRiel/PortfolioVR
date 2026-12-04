@@ -31,10 +31,20 @@ async function ensureCashAccountsTableAndSeed(pool, userId) {
                 include_in_investable BIT NOT NULL DEFAULT 1,
                 monthly_fixed_expenses DECIMAL(18,2) NOT NULL DEFAULT 0,
                 buffer_months INT NOT NULL DEFAULT 6,
+                buffer_mode VARCHAR(20) NOT NULL DEFAULT 'MULTIPLIER',
+                fixed_buffer_amount DECIMAL(18,2) NOT NULL DEFAULT 0,
                 is_auto_broker BIT NOT NULL DEFAULT 0,
                 created_at DATETIME NOT NULL DEFAULT GETDATE(),
                 updated_at DATETIME NOT NULL DEFAULT GETDATE()
             );
+        END
+        IF COL_LENGTH('PF_UserCashAccounts', 'buffer_mode') IS NULL
+        BEGIN
+            ALTER TABLE PF_UserCashAccounts ADD buffer_mode VARCHAR(20) NOT NULL DEFAULT 'MULTIPLIER';
+        END
+        IF COL_LENGTH('PF_UserCashAccounts', 'fixed_buffer_amount') IS NULL
+        BEGIN
+            ALTER TABLE PF_UserCashAccounts ADD fixed_buffer_amount DECIMAL(18,2) NOT NULL DEFAULT 0;
         END
     `);
 
@@ -94,28 +104,104 @@ async function ensureCashAccountsTableAndSeed(pool, userId) {
     }
 }
 
+function formatCashAccountsSummary(accounts) {
+    let totalAllCash = 0;
+    let totalRequiredBuffers = 0;
+    let eligibleCashPool = 0;
+    let lockedSavingsCash = 0;
+    let emergencyBufferCurrent = 0;
+
+    const formatted = accounts.map(a => {
+        const amt = Number(a.amount || 0);
+        const monthlyExp = Number(a.monthly_fixed_expenses || 0);
+        const bufMonths = Number(a.buffer_months || 6);
+        const bufMode = (a.buffer_mode || 'MULTIPLIER').toUpperCase();
+        const fixedBuf = Number(a.fixed_buffer_amount || 0);
+        const hasBufferPurpose = a.purpose === 'EMERGENCY_BUFFER' || a.purpose === 'DAILY_EXPENSES';
+
+        let requiredBuffer = 0;
+        if (hasBufferPurpose || bufMode === 'FIXED' && fixedBuf > 0 || monthlyExp > 0) {
+            requiredBuffer = bufMode === 'FIXED'
+                ? Math.max(0, +fixedBuf.toFixed(2))
+                : Math.max(0, +(monthlyExp * bufMonths).toFixed(2));
+        }
+
+        totalAllCash += amt;
+
+        // Rekeningen met een bufferdoel óf aangevinkt als 'Belegbaar' doen mee in de globale buffer- & overschotberekening:
+        // Netto Belegbaar = max(0, (Cash op beleggingsrekeningen + Cash op bufferrekeningen) - Totale vereiste buffers)
+        const participatesInPool = Boolean(a.include_in_investable) || hasBufferPurpose || requiredBuffer > 0;
+        if (participatesInPool) {
+            eligibleCashPool += amt;
+            totalRequiredBuffers += requiredBuffer;
+        } else {
+            lockedSavingsCash += amt;
+        }
+
+        if (hasBufferPurpose || requiredBuffer > 0) {
+            emergencyBufferCurrent += amt;
+        }
+
+        const accountSurplusOrDeficit = +(amt - requiredBuffer).toFixed(2);
+
+        return {
+            account_id: a.account_id,
+            name: a.name,
+            balance_type_id: a.balance_type_id,
+            amount: +amt.toFixed(2),
+            purpose: a.purpose || 'INVESTING',
+            include_in_investable: Boolean(a.include_in_investable),
+            buffer_mode: bufMode,
+            monthly_fixed_expenses: +monthlyExp.toFixed(2),
+            buffer_months: bufMonths,
+            fixed_buffer_amount: +fixedBuf.toFixed(2),
+            required_buffer: requiredBuffer,
+            surplus_or_deficit: accountSurplusOrDeficit,
+            is_auto_broker: Boolean(a.is_auto_broker),
+            updated_at: a.updated_at
+        };
+    });
+
+    const investableCash = Math.max(0, +(eligibleCashPool - totalRequiredBuffers).toFixed(2));
+    const bufferShortfall = Math.max(0, +(totalRequiredBuffers - eligibleCashPool).toFixed(2));
+
+    return {
+        accounts: formatted,
+        totalAllCash: +totalAllCash.toFixed(2),
+        eligibleCashPool: +eligibleCashPool.toFixed(2),
+        investableCash,
+        nonInvestableCash: +(totalAllCash - investableCash).toFixed(2),
+        lockedSavingsCash: +lockedSavingsCash.toFixed(2),
+        emergencyBufferCurrent: +emergencyBufferCurrent.toFixed(2),
+        emergencyBufferTarget: +totalRequiredBuffers.toFixed(2),
+        bufferShortfall
+    };
+}
+
 async function syncUserCashAccountsToAvailableBalances(pool, userId) {
     const accRes = await pool.request()
         .input('userId', sql.Int, userId)
         .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId');
 
-    const accounts = accRes.recordset || [];
-    const byType = new Map();
-    let otherInvestableSum = 0;
+    const summary = formatCashAccountsSummary(accRes.recordset || []);
+    const investableCash = summary.investableCash;
 
-    for (const a of accounts) {
-        const amt = a.include_in_investable ? (Number(a.amount) || 0) : 0;
-        const btId = a.balance_type_id ? Number(a.balance_type_id) : null;
-        if (btId && btId !== 7) {
-            byType.set(btId, (byType.get(btId) || 0) + amt);
-        } else {
-            otherInvestableSum += amt;
-        }
-    }
-    byType.set(7, otherInvestableSum);
-
+    // Verdeel het netto belegbare cashbedrag naar AvailableBalances zodat alle strategieën (Pensioen, Losse Aandelen, etc.)
+    // exact rekening houden met het buffertekort of -overschot.
     const typesRes = await pool.request().query('SELECT balance_type_id FROM AvailableBalanceTypes');
     const updateDate = new Date();
+
+    // Behoud verhouding voor broker types indien belegbaar >= som van broker cash, anders schaal proportioneel terug
+    let remainingToDistribute = investableCash;
+    const brokerAccounts = summary.accounts.filter(a => a.include_in_investable && (a.balance_type_id === 1 || a.balance_type_id === 2));
+    const byType = new Map();
+
+    for (const ba of brokerAccounts) {
+        const alloc = Math.min(remainingToDistribute, Math.max(0, ba.amount));
+        byType.set(Number(ba.balance_type_id), (byType.get(Number(ba.balance_type_id)) || 0) + alloc);
+        remainingToDistribute = Math.max(0, remainingToDistribute - alloc);
+    }
+    byType.set(7, remainingToDistribute);
 
     for (const t of (typesRes.recordset || [])) {
         const val = Math.round(((byType.get(t.balance_type_id) || 0)) * 100) / 100;
@@ -132,52 +218,6 @@ async function syncUserCashAccountsToAvailableBalances(pool, userId) {
                 WHEN NOT MATCHED THEN INSERT (user_id, balance_type_id, amount, update_date) VALUES (@user_id, @balance_type_id, @amount, @update_date);
             `);
     }
-}
-
-function formatCashAccountsSummary(accounts) {
-    let totalAllCash = 0;
-    let investableCash = 0;
-    let emergencyBufferCurrent = 0;
-    let emergencyBufferTarget = 0;
-
-    const formatted = accounts.map(a => {
-        const amt = Number(a.amount || 0);
-        const monthlyExp = Number(a.monthly_fixed_expenses || 0);
-        const bufMonths = Number(a.buffer_months || 6);
-        const requiredBuffer = a.purpose === 'EMERGENCY_BUFFER' && monthlyExp > 0
-            ? +(monthlyExp * bufMonths).toFixed(2)
-            : 0;
-
-        totalAllCash += amt;
-        if (a.include_in_investable) investableCash += amt;
-        if (a.purpose === 'EMERGENCY_BUFFER') {
-            emergencyBufferCurrent += amt;
-            if (requiredBuffer > emergencyBufferTarget) emergencyBufferTarget = requiredBuffer;
-        }
-
-        return {
-            account_id: a.account_id,
-            name: a.name,
-            balance_type_id: a.balance_type_id,
-            amount: +amt.toFixed(2),
-            purpose: a.purpose || 'INVESTING',
-            include_in_investable: Boolean(a.include_in_investable),
-            monthly_fixed_expenses: +monthlyExp.toFixed(2),
-            buffer_months: bufMonths,
-            required_buffer: requiredBuffer,
-            is_auto_broker: Boolean(a.is_auto_broker),
-            updated_at: a.updated_at
-        };
-    });
-
-    return {
-        accounts: formatted,
-        totalAllCash: +totalAllCash.toFixed(2),
-        investableCash: +investableCash.toFixed(2),
-        nonInvestableCash: +(totalAllCash - investableCash).toFixed(2),
-        emergencyBufferCurrent: +emergencyBufferCurrent.toFixed(2),
-        emergencyBufferTarget: +emergencyBufferTarget.toFixed(2)
-    };
 }
 
 // Functie om de meest recente beschikbare vermogensdata op te halen voor de ingelogde gebruiker
@@ -208,9 +248,11 @@ const getLatestAvailableBalance = async (req, res) => {
         res.status(200).json({
             totalAmount: summary.investableCash,
             totalAllCash: summary.totalAllCash,
+            eligibleCashPool: summary.eligibleCashPool,
             nonInvestableCash: summary.nonInvestableCash,
             emergencyBufferCurrent: summary.emergencyBufferCurrent,
             emergencyBufferTarget: summary.emergencyBufferTarget,
+            bufferShortfall: summary.bufferShortfall,
             lastUpdateDate,
             balances,
             accounts: summary.accounts
@@ -251,8 +293,10 @@ const saveUserCashAccount = async (req, res) => {
             amount,
             purpose = 'INVESTING',
             include_in_investable,
+            buffer_mode = 'MULTIPLIER',
             monthly_fixed_expenses = 0,
-            buffer_months = 6
+            buffer_months = 6,
+            fixed_buffer_amount = 0
         } = req.body || {};
 
         if (!name || !String(name).trim()) {
@@ -265,6 +309,7 @@ const saveUserCashAccount = async (req, res) => {
         const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(purpose)
             ? purpose
             : 'INVESTING';
+        const cleanBufMode = String(buffer_mode || 'MULTIPLIER').toUpperCase() === 'FIXED' ? 'FIXED' : 'MULTIPLIER';
         const effInclude = include_in_investable !== undefined
             ? Boolean(include_in_investable)
             : (cleanPurpose === 'INVESTING');
@@ -277,16 +322,20 @@ const saveUserCashAccount = async (req, res) => {
                 .input('amt', sql.Decimal(18, 2), Number(amount || 0))
                 .input('purpose', sql.VarChar(40), cleanPurpose)
                 .input('inc', sql.Bit, effInclude ? 1 : 0)
+                .input('bMode', sql.VarChar(20), cleanBufMode)
                 .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(monthly_fixed_expenses || 0)))
                 .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(buffer_months || 6))))
+                .input('fBuf', sql.Decimal(18, 2), Math.max(0, Number(fixed_buffer_amount || 0)))
                 .query(`
                     UPDATE PF_UserCashAccounts
                     SET name = @name,
                         amount = CASE WHEN is_auto_broker = 1 THEN amount ELSE @amt END,
                         purpose = @purpose,
                         include_in_investable = @inc,
+                        buffer_mode = @bMode,
                         monthly_fixed_expenses = @mExp,
                         buffer_months = @bMonths,
+                        fixed_buffer_amount = @fBuf,
                         updated_at = GETDATE()
                     WHERE account_id = @accId AND user_id = @userId
                 `);
@@ -297,11 +346,13 @@ const saveUserCashAccount = async (req, res) => {
                 .input('amt', sql.Decimal(18, 2), Number(amount || 0))
                 .input('purpose', sql.VarChar(40), cleanPurpose)
                 .input('inc', sql.Bit, effInclude ? 1 : 0)
+                .input('bMode', sql.VarChar(20), cleanBufMode)
                 .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(monthly_fixed_expenses || 0)))
                 .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(buffer_months || 6))))
+                .input('fBuf', sql.Decimal(18, 2), Math.max(0, Number(fixed_buffer_amount || 0)))
                 .query(`
-                    INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, monthly_fixed_expenses, buffer_months, is_auto_broker)
-                    VALUES (@userId, @name, NULL, @amt, @purpose, @inc, @mExp, @bMonths, 0)
+                    INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, buffer_mode, monthly_fixed_expenses, buffer_months, fixed_buffer_amount, is_auto_broker)
+                    VALUES (@userId, @name, NULL, @amt, @purpose, @inc, @bMode, @mExp, @bMonths, @fBuf, 0)
                 `);
         }
 
@@ -340,6 +391,7 @@ const bulkSaveUserCashAccounts = async (req, res) => {
             const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(acc.purpose)
                 ? acc.purpose
                 : 'INVESTING';
+            const cleanBufMode = String(acc.buffer_mode || 'MULTIPLIER').toUpperCase() === 'FIXED' ? 'FIXED' : 'MULTIPLIER';
             await pool.request()
                 .input('accId', sql.Int, Number(acc.account_id))
                 .input('userId', sql.Int, userId)
@@ -347,16 +399,20 @@ const bulkSaveUserCashAccounts = async (req, res) => {
                 .input('amt', sql.Decimal(18, 2), Number(acc.amount || 0))
                 .input('purpose', sql.VarChar(40), cleanPurpose)
                 .input('inc', sql.Bit, acc.include_in_investable ? 1 : 0)
+                .input('bMode', sql.VarChar(20), cleanBufMode)
                 .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(acc.monthly_fixed_expenses || 0)))
                 .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(acc.buffer_months || 6))))
+                .input('fBuf', sql.Decimal(18, 2), Math.max(0, Number(acc.fixed_buffer_amount || 0)))
                 .query(`
                     UPDATE PF_UserCashAccounts
                     SET name = @name,
                         amount = @amt,
                         purpose = @purpose,
                         include_in_investable = @inc,
+                        buffer_mode = @bMode,
                         monthly_fixed_expenses = @mExp,
                         buffer_months = @bMonths,
+                        fixed_buffer_amount = @fBuf,
                         updated_at = GETDATE()
                     WHERE account_id = @accId AND user_id = @userId
                 `);

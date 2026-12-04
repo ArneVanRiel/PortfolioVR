@@ -91,7 +91,8 @@ const PortfolioManager = () => {
   const [availableAssetTypes, setAvailableAssetTypes] = useState([]);
   const [categoryHistories, setCategoryHistories] = useState({});
   const [selectedTypes, setSelectedTypes] = useState([]); // Empty means "Overview (alles)"
-  const [selectedStrategyPortfolio, setSelectedStrategyPortfolio] = useState('ALL'); // 'ALL' | 'PENSION' | 'STOCKS' | 'CRYPTO' | 'OTHER_ETF'
+  const [selectedStrategyPortfolio, setSelectedStrategyPortfolio] = useState('ALL'); // 'ALL' | 'ENTRY_<id>' | 'OTHER_ETF'
+  const [strategyPortfoliosData, setStrategyPortfoliosData] = useState({ strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 });
   const [loading, setLoading] = useState(true);
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -279,14 +280,19 @@ const PortfolioManager = () => {
       const customStartParam = chartPeriod === 'Custom' && customStartDate ? `&customStartDate=${customStartDate}` : '';
       const customEndParam = chartPeriod === 'Custom' && customEndDate ? `&customEndDate=${customEndDate}` : '';
       const currencyParam = `&currency=${displayCurrency}`;
-      const [holdingsRes, transactionsRes, typesRes, brokerCashRes, balRes, timelineRes] = await Promise.all([
+      const [holdingsRes, transactionsRes, typesRes, brokerCashRes, balRes, timelineRes, stratPortRes] = await Promise.all([
         http.get(`/portfolio/holdings?userId=${uid}&period=${chartPeriod}${customStartParam}${customEndParam}${currencyParam}`),
         http.get(`/portfolio/transactions?userId=${uid}&period=All`),
         http.get('/watchlist/asset-types'), // Gebruikt de bestaande route voor categorieën
         http.get('/balance/available/broker-cash').catch(() => ({ data: null })),
         http.get('/balance/available/latest-balance').catch(() => ({ data: { totalAmount: 0, balances: {} } })),
-        http.get(`/portfolio/history-timeline?userId=${uid}${currencyParam}`).catch(() => ({ data: { timeline: [], availableBrokers: [], availableYears: [] } }))
+        http.get(`/portfolio/history-timeline?userId=${uid}${currencyParam}`).catch(() => ({ data: { timeline: [], availableBrokers: [], availableYears: [] } })),
+        http.get(`/portfolio/strategy-portfolios?userId=${uid}`).catch(() => ({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } }))
       ]);
+      
+      if (stratPortRes && stratPortRes.data) {
+        setStrategyPortfoliosData(stratPortRes.data);
+      }
       
       if (brokerCashRes && brokerCashRes.data) {
         setBrokerCash(brokerCashRes.data);
@@ -762,10 +768,39 @@ const PortfolioManager = () => {
       .sort((a, b) => b.value - a.value);
   }, [baseHoldingsForDate, selectedTypes]);
 
-  // Maak de filter logica ongevoelig voor hoofdletters/kleine letters én pas de Broker-filter toe
+  // Maak de filter logica ongevoelig voor hoofdletters/kleine letters én pas de Broker-filter en Strategie Sub-Portfolio toe
   const filteredHoldings = useMemo(() => {
-    const typeFiltered = baseHoldingsForDate.filter(h =>
-      matchesAssetType(h.asset_type, selectedTypes) && matchesStrategyPortfolio(h)
+    let baseList = baseHoldingsForDate;
+
+    // Indien een specifiek virtueel strategie-portfolio ('ENTRY_<id>') gekozen is,
+    // gebruik dan de exacte toegewezen aandelen/stuks van die strategie (ook bij gedeelde ETF's zoals WEBN!)
+    if (selectedStrategyPortfolio && selectedStrategyPortfolio.startsWith('ENTRY_')) {
+      const targetEntryId = Number(selectedStrategyPortfolio.replace('ENTRY_', ''));
+      const subPort = (strategyPortfoliosData?.strategyPortfolios || []).find(p => Number(p.activeEntryId) === targetEntryId);
+      if (subPort) {
+        const subMap = new Map((subPort.holdings || []).map(sh => [Number(sh.stockId), sh]));
+        const totalSubVal = Number(subPort.currentValueEur || 0);
+        baseList = baseHoldingsForDate
+          .filter(h => subMap.has(Number(h.aandeel_id || h.stock_id)))
+          .map(h => {
+            const sh = subMap.get(Number(h.aandeel_id || h.stock_id));
+            return {
+              ...h,
+              quantity: sh.quantity,
+              value: sh.valueEur,
+              total_invested: sh.investedEur,
+              gainLoss: sh.gainLossEur,
+              gainLossPercent: sh.gainLossPct,
+              irr: sh.gainLossPct,
+              weight: totalSubVal > 0 ? (sh.valueEur / totalSubVal) * 100 : 0
+            };
+          });
+      }
+    }
+
+    const typeFiltered = baseList.filter(h =>
+      matchesAssetType(h.asset_type, selectedTypes) &&
+      (selectedStrategyPortfolio.startsWith('ENTRY_') ? true : matchesStrategyPortfolio(h))
     );
 
     if (!selectedBrokerFilter || selectedBrokerFilter === 'ALL') {
@@ -816,7 +851,7 @@ const PortfolioManager = () => {
       ...h,
       weight: totalBrokerVal > 0 ? (Number(h.value || 0) / totalBrokerVal) * 100 : 0
     }));
-  }, [baseHoldingsForDate, selectedTypes, selectedBrokerFilter, selectedStrategyPortfolio]);
+  }, [baseHoldingsForDate, selectedTypes, selectedBrokerFilter, selectedStrategyPortfolio, strategyPortfoliosData]);
   
   const filteredTransactions = useMemo(() => {
     let result = rawTransactions;
@@ -2066,35 +2101,67 @@ const PortfolioManager = () => {
               );
             })}
 
-            {/* Strategie als apart portfolio / Totaalbeeld */}
+            {/* Strategie als apart portfolio / Totaalbeeld (met live waarde per strategie!) */}
             {activeTab !== 'advisor' && (
               <div className="pt-3 mt-2 border-t border-gray-200/80 space-y-0.5">
                 <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-gray-400">
                   Portefeuille View
                 </div>
-                {[
-                  { id: 'ALL', label: '🌐 Totaalbeeld (Alles)' },
-                  { id: 'PENSION', label: '🛡️ Pensioen (WEBN)' },
-                  { id: 'STOCKS', label: '💎 Losse Aandelen' },
-                  { id: 'OTHER_ETF', label: "📦 Overige ETF's" },
-                  { id: 'CRYPTO', label: '🪙 Crypto Strategie' }
-                ].map(opt => {
-                  const isSel = selectedStrategyPortfolio === opt.id;
+                <button
+                  type="button"
+                  onClick={() => setSelectedStrategyPortfolio('ALL')}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
+                    selectedStrategyPortfolio === 'ALL'
+                      ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                      : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                  }`}
+                >
+                  <span className="truncate">🌐 Totaalbeeld</span>
+                  <span className="text-[10px] font-bold text-gray-400 shrink-0 privacy-blur">
+                    {isIncognito ? '•••' : `€${Math.round(strategyPortfoliosData?.totalPortfolioValueEur || 0).toLocaleString('nl-BE')}`}
+                  </span>
+                </button>
+
+                {(strategyPortfoliosData?.strategyPortfolios || []).map(sp => {
+                  const optId = `ENTRY_${sp.activeEntryId}`;
+                  const isSel = selectedStrategyPortfolio === optId;
+                  const icon = sp.strategyType === 'ETF' ? '🛡️' : sp.strategyType === 'CRYPTO' ? '🪙' : '💎';
                   return (
                     <button
-                      key={opt.id}
+                      key={optId}
                       type="button"
-                      onClick={() => setSelectedStrategyPortfolio(opt.id)}
-                      className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
+                      onClick={() => setSelectedStrategyPortfolio(optId)}
+                      className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
                         isSel
                           ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
                           : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
                       }`}
+                      title={`${sp.name} — Waarde: €${Number(sp.currentValueEur || 0).toFixed(2)}`}
                     >
-                      <span className="truncate">{opt.label}</span>
+                      <span className="truncate">{icon} {sp.name}</span>
+                      <span className={`text-[10px] font-black shrink-0 privacy-blur ${isSel ? 'text-emerald-700' : 'text-gray-400'}`}>
+                        {isIncognito ? '•••' : `€${Math.round(sp.currentValueEur || 0).toLocaleString('nl-BE')}`}
+                      </span>
                     </button>
                   );
                 })}
+
+                {strategyPortfoliosData?.otherEtfs?.currentValueEur > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStrategyPortfolio('OTHER_ETF')}
+                    className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
+                      selectedStrategyPortfolio === 'OTHER_ETF'
+                        ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                        : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                    }`}
+                  >
+                    <span className="truncate">📦 Overige ETF&apos;s</span>
+                    <span className="text-[10px] font-black text-gray-400 shrink-0 privacy-blur">
+                      {isIncognito ? '•••' : `€${Math.round(strategyPortfoliosData.otherEtfs.currentValueEur).toLocaleString('nl-BE')}`}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -2271,26 +2338,87 @@ const PortfolioManager = () => {
         {/* Rechtse deel: Inhoud van de pagina */}
         <div className="flex-1 min-w-0 w-full space-y-5">
           {/* Sub-portfolio Indicator wanneer een specifieke strategie-portefeuille gekozen is */}
-          {selectedStrategyPortfolio !== 'ALL' && activeTab !== 'advisor' && (
-            <div className="bg-emerald-50/90 border border-emerald-200 px-4 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 font-bold text-emerald-950">
-                <span>
-                  Je bekijkt nu het aparte strategie-portfolio:{' '}
-                  <strong className="font-black">
-                    {selectedStrategyPortfolio === 'PENSION' && '🛡️ Pensioen (WEBN.DE)'}
-                    {selectedStrategyPortfolio === 'STOCKS' && '💎 Losse Aandelen Strategie'}
-                    {selectedStrategyPortfolio === 'OTHER_ETF' && "📦 Overige ETF's (Om te zetten naar WEBN)"}
-                    {selectedStrategyPortfolio === 'CRYPTO' && '🪙 Crypto Strategie'}
-                  </strong>
+          {selectedStrategyPortfolio !== 'ALL' && activeTab !== 'advisor' && (() => {
+            const matchedSub = selectedStrategyPortfolio.startsWith('ENTRY_')
+              ? (strategyPortfoliosData?.strategyPortfolios || []).find(p => `ENTRY_${p.activeEntryId}` === selectedStrategyPortfolio)
+              : null;
+            return (
+              <div className="bg-emerald-50/90 border border-emerald-200 px-4 py-2.5 rounded-2xl flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2 font-bold text-emerald-950">
+                  <span>
+                    Je bekijkt nu het aparte strategie-portfolio:{' '}
+                    <strong className="font-black">
+                      {matchedSub
+                        ? `${matchedSub.strategyType === 'ETF' ? '🛡️' : matchedSub.strategyType === 'CRYPTO' ? '🪙' : '💎'} ${matchedSub.name} (${formatCurrency(matchedSub.currentValueEur)})`
+                        : selectedStrategyPortfolio === 'OTHER_ETF'
+                        ? "📦 Overige ETF's (Om te zetten naar WEBN)"
+                        : selectedStrategyPortfolio}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStrategyPortfolio('ALL')}
+                  className="px-3 py-1 bg-white hover:bg-emerald-100 text-emerald-900 font-black rounded-xl border border-emerald-300 transition-colors shrink-0"
+                >
+                  🌐 Terug naar Totaalbeeld
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* Waarde per Strategie (Aparte Portfolio's) Kaarten in Totaalbeeld */}
+          {selectedStrategyPortfolio === 'ALL' && activeTab === 'common' && (strategyPortfoliosData?.strategyPortfolios || []).length > 0 && (
+            <div className="bg-white rounded-2xl p-4 border border-gray-200/90 shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase tracking-wider text-gray-500">
+                  📊 Waarde per Strategie (Klik om als apart portfolio te openen)
+                </span>
+                <span className="text-xs font-black text-gray-900 privacy-blur">
+                  Totaal Belegd: {isIncognito ? '€ •••' : formatCurrency(strategyPortfoliosData.totalPortfolioValueEur)}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedStrategyPortfolio('ALL')}
-                className="px-3 py-1 bg-white hover:bg-emerald-100 text-emerald-900 font-black rounded-xl border border-emerald-300 transition-colors shrink-0"
-              >
-                🌐 Terug naar Totaalbeeld
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {strategyPortfoliosData.strategyPortfolios.map(sp => {
+                  const icon = sp.strategyType === 'ETF' ? '🛡️' : sp.strategyType === 'CRYPTO' ? '🪙' : '💎';
+                  return (
+                    <button
+                      key={sp.activeEntryId}
+                      type="button"
+                      onClick={() => setSelectedStrategyPortfolio(`ENTRY_${sp.activeEntryId}`)}
+                      className="p-3 rounded-xl border border-gray-200 hover:border-emerald-400 hover:bg-emerald-50/40 transition-all text-left flex flex-col justify-between gap-1"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-black text-gray-900 truncate">{icon} {sp.name}</span>
+                        <span className="text-[10px] font-bold text-gray-400">#{sp.priorityOrder}</span>
+                      </div>
+                      <div className="flex items-baseline justify-between">
+                        <span className="text-sm font-black text-emerald-700 privacy-blur">
+                          {isIncognito ? '€ •••' : formatCurrency(sp.currentValueEur)}
+                        </span>
+                        <span className={`text-[10px] font-bold ${sp.gainLossEur >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          {sp.gainLossEur >= 0 ? '+' : ''}{sp.gainLossPct}%
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+                {strategyPortfoliosData?.otherEtfs?.currentValueEur > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStrategyPortfolio('OTHER_ETF')}
+                    className="p-3 rounded-xl border border-blue-200 bg-blue-50/30 hover:bg-blue-50/70 transition-all text-left flex flex-col justify-between gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-black text-blue-950 truncate">📦 Overige ETF&apos;s</span>
+                      <span className="text-[10px] font-bold text-blue-500">Om te zetten</span>
+                    </div>
+                    <span className="text-sm font-black text-blue-800 privacy-blur">
+                      {isIncognito ? '€ •••' : formatCurrency(strategyPortfoliosData.otherEtfs.currentValueEur)}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {/* Actiebalk voor transactions of dividends */}

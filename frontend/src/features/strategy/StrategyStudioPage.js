@@ -46,8 +46,11 @@ const StrategyStudioPage = () => {
   const [newStratAllowSelling, setNewStratAllowSelling] = useState('full_strategy');
   const [savingConfigType, setSavingConfigType] = useState('');
 
-  // Pensioen (WEBN) Calculator & Instellingen state (op Strategie Builder pagina)
+  // Pensioen / Multi-Doel (WEBN) Calculator & Instellingen state (op Strategie Builder pagina)
   const [pensionData, setPensionData] = useState(null);
+  const [selectedGoalEntryId, setSelectedGoalEntryId] = useState(null); // null = nieuw doel of 1e doel
+  const [creatingNewGoal, setCreatingNewGoal] = useState(false);
+  const [pensionGoalName, setPensionGoalName] = useState('Pensioen');
   const [pensionTargetAmount, setPensionTargetAmount] = useState('500000');
   const [pensionYears, setPensionYears] = useState('35');
   const [pensionReturnMode, setPensionReturnMode] = useState('custom'); // 'custom' | 'historical'
@@ -101,13 +104,25 @@ const StrategyStudioPage = () => {
       if (etfRes?.data?.etfMode === 'PENSION_SINGLE_ETF' && etfRes.data.pensionSummary) {
         const ps = etfRes.data.pensionSummary;
         setPensionData(ps);
-        setPensionTargetAmount(String(ps.targetAmount || 500000));
-        setPensionYears(String(ps.yearsToPension || 35));
-        setPensionReturnMode(ps.isCustomReturn ? 'custom' : 'historical');
-        setPensionCustomReturn(String(ps.isCustomReturn ? ps.usedAnnualReturnPct : 8));
-        setPensionInitialCapital(String(ps.initialCapital || 0));
-        if (etfRes.data.settings?.startDate) {
-          setPensionStartDate(etfRes.data.settings.startDate);
+        const goals = Array.isArray(ps.goals) ? ps.goals : [];
+        const activeG = goals.find(g => Number(g.activeEntryId) === Number(selectedGoalEntryId)) || goals[0] || null;
+        if (activeG && !creatingNewGoal) {
+          setSelectedGoalEntryId(activeG.activeEntryId);
+          setPensionGoalName(activeG.goalName || 'Pensioen');
+          setPensionTargetAmount(String(activeG.targetAmount || 500000));
+          setPensionYears(String(activeG.yearsToPension || 35));
+          setPensionCustomReturn(String(activeG.expectedReturnPct ?? 8));
+          setPensionInitialCapital(String(activeG.initialCapital || 0));
+          if (activeG.startDate) setPensionStartDate(activeG.startDate);
+        } else if (!creatingNewGoal) {
+          setPensionTargetAmount(String(ps.targetAmount || 500000));
+          setPensionYears(String(ps.yearsToPension || 35));
+          setPensionReturnMode(ps.isCustomReturn ? 'custom' : 'historical');
+          setPensionCustomReturn(String(ps.isCustomReturn ? ps.usedAnnualReturnPct : 8));
+          setPensionInitialCapital(String(ps.initialCapital || 0));
+          if (etfRes.data.settings?.startDate) {
+            setPensionStartDate(etfRes.data.settings.startDate);
+          }
         }
         setPensionIncludedIds(Array.isArray(ps.includedStockIds) ? ps.includedStockIds : []);
       } else {
@@ -316,7 +331,7 @@ const StrategyStudioPage = () => {
   const STUDIO_TABS = [
     {
       id: 'active',
-      label: 'Actieve Strategieën',
+      label: 'Actieve Doelen & Prioriteit',
       icon: 'ph-target',
       badge: activeStrategiesDraft.length
     },
@@ -324,7 +339,7 @@ const StrategyStudioPage = () => {
       ? [
           {
             id: 'builder',
-            label: 'Strategie Ontwerpen',
+            label: 'Strategieën Ontwerpen',
             icon: 'ph-sliders-horizontal',
             badge: null
           },
@@ -439,10 +454,10 @@ const StrategyStudioPage = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
               <div>
                 <h2 className="text-base sm:text-lg font-black text-gray-900">
-                  Mijn Actieve Strategieën ({activeStrategiesDraft.length}) &amp; Prioriteitsvolgorde
+                  Mijn Actieve Doelen ({activeStrategiesDraft.length}) &amp; Prioriteitsvolgorde
                 </h2>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  Kies welke strategieën actief zijn op jouw portefeuille en in welke volgorde ze recht hebben op je beschikbare cash of maandbudget.
+                  Een <strong>Doel</strong> bepaalt het geld, de looptijd en de prioriteit; de gekoppelde <strong>Strategie</strong> bepaalt welke aandelen of ETF’s worden gekocht.
                 </p>
               </div>
               <button
@@ -789,12 +804,17 @@ const StrategyStudioPage = () => {
 
             {/* Pensioen (WEBN) Calculator & Instellingen (Op de Strategie Builder pagina!) */}
             {pensionData && (() => {
+              const goals = Array.isArray(pensionData.goals) ? pensionData.goals : [];
+              const currentGoalObj = creatingNewGoal
+                ? null
+                : (goals.find(g => Number(g.activeEntryId) === Number(selectedGoalEntryId)) || goals[0] || null);
               const allHoldings = pensionData.allUserHoldings || [];
               const selectedHoldingsValue = allHoldings
                 .filter(h => pensionIncludedIds.includes(Number(h.stockId)))
                 .reduce((sum, h) => sum + Number(h.currentValueEur || 0), 0);
               const startCapNum = Math.max(0, Number(pensionInitialCapital || 0));
-              const totalCurrentStrategyVal = +(Number(pensionData.actualWebnValue || 0) + startCapNum + selectedHoldingsValue).toFixed(2);
+              const goalWebnValue = currentGoalObj ? Number(currentGoalObj.actualWebnValue || 0) : (creatingNewGoal ? 0 : Number(pensionData.actualWebnValue || 0));
+              const totalCurrentStrategyVal = +(goalWebnValue + startCapNum + selectedHoldingsValue).toFixed(2);
               const targetNum = Math.max(1000, Number(pensionTargetAmount || 500000));
               const yearsNum = Math.max(1, Math.min(70, Number(pensionYears || 35)));
               const usedReturnPct = pensionReturnMode === 'custom'
@@ -821,11 +841,39 @@ const StrategyStudioPage = () => {
                 setPensionIncludedIds(prev => Array.from(new Set([...prev, ...etfIds])));
               };
 
+              const handleSelectGoalTab = (g) => {
+                setCreatingNewGoal(false);
+                setSelectedGoalEntryId(g.activeEntryId);
+                setPensionGoalName(g.goalName || 'Pensioen');
+                setPensionTargetAmount(String(g.targetAmount || 500000));
+                setPensionYears(String(g.yearsToPension || 35));
+                setPensionReturnMode('custom');
+                setPensionCustomReturn(String(g.expectedReturnPct ?? 8));
+                setPensionInitialCapital(String(g.initialCapital || 0));
+                if (g.startDate) setPensionStartDate(g.startDate);
+              };
+
+              const handleStartNewGoal = () => {
+                setCreatingNewGoal(true);
+                setSelectedGoalEntryId(null);
+                setPensionGoalName(`Kind ${goals.length}`);
+                setPensionTargetAmount('100000');
+                setPensionYears('18');
+                setPensionReturnMode('custom');
+                setPensionCustomReturn('8');
+                setPensionInitialCapital('0');
+                setPensionStartDate(new Date().toISOString().split('T')[0]);
+                setPensionIncludedIds([]);
+              };
+
               const handleSavePensionSettings = async (e) => {
                 e.preventDefault();
                 setSavingPensionCfg(true);
                 try {
-                  await http.put('/strategies/pension-config', {
+                  const res = await http.put('/strategies/pension-config', {
+                    active_entry_id: creatingNewGoal ? null : (currentGoalObj?.activeEntryId || selectedGoalEntryId),
+                    createNewGoal: creatingNewGoal,
+                    goalName: pensionGoalName || 'Pensioen',
                     targetAmount: targetNum,
                     yearsToPension: yearsNum,
                     expectedReturnPct: pensionReturnMode === 'custom' ? usedReturnPct : null,
@@ -835,7 +883,9 @@ const StrategyStudioPage = () => {
                     minOrderAmount: 200,
                     calculatedMonthlyBudget: +calcMonthly.toFixed(2)
                   });
-                  toast.success(`Pensioen-instellingen opgeslagen! Benodigde inleg: €${calcMonthly.toFixed(2)}/mnd.`);
+                  toast.success(res.data?.message || `Instellingen opgeslagen! Benodigde inleg: €${calcMonthly.toFixed(2)}/mnd.`);
+                  setCreatingNewGoal(false);
+                  if (res.data?.active_entry_id) setSelectedGoalEntryId(res.data.active_entry_id);
                   await fetchMyStrategyConfig();
                 } catch (err) {
                   toast.error(err.response?.data?.message || 'Kon pensioen-instellingen niet opslaan.');
@@ -846,18 +896,61 @@ const StrategyStudioPage = () => {
 
               return (
                 <form onSubmit={handleSavePensionSettings} className="p-5 rounded-2xl bg-gradient-to-br from-emerald-50/80 via-teal-50/40 to-white border border-emerald-200 space-y-4">
+                  {/* Doel-Tabs voor meerdere WEBN-doelen (bv. Pensioen + Kind 1 + Kind 2) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200/70">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {goals.map(g => {
+                        const isSel = !creatingNewGoal && Number(currentGoalObj?.activeEntryId) === Number(g.activeEntryId);
+                        return (
+                          <button
+                            key={g.activeEntryId || g.goalName}
+                            type="button"
+                            onClick={() => handleSelectGoalTab(g)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all border ${
+                              isSel
+                                ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-white text-emerald-950 border-emerald-200 hover:bg-emerald-50'
+                            }`}
+                          >
+                            <span>{g.goalName}</span>
+                            <span className={`ml-1.5 text-[10px] ${isSel ? 'text-emerald-100' : 'text-gray-400'}`}>
+                              (€{Number(g.requiredMonthlyInvestment || 0).toFixed(0)}/mnd)
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={handleStartNewGoal}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all border ${
+                          creatingNewGoal
+                            ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                            : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                        }`}
+                      >
+                        + Nieuw WEBN Doel (bv. Kind 1)
+                      </button>
+                    </div>
+
+                    {goals.length > 1 && (
+                      <div className="text-[11px] font-extrabold text-emerald-900 bg-white px-2.5 py-1 rounded-xl border border-emerald-200">
+                        Gecombineerd WEBN: €{Number(pensionData.combinedMonthlyInvestment || 0).toFixed(2)}/mnd (1 order per {pensionData.monthsPerOrder} mnd)
+                      </div>
+                    )}
+                  </div>
+
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-3 border-b border-emerald-200/70">
-                    <div>
+                    <div className="flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-600 text-white">
-                          🛡️ Pensioen Strategie Instellingen (WEBN.DE)
+                          🛡️ {creatingNewGoal ? 'Nieuw WEBN Doel' : `${pensionGoalName} (WEBN.DE)`}
                         </span>
                         <span className="text-xs font-bold text-emerald-900">
                           ISIN {pensionData.isin} · 0,07% TER · 0,12% TOB
                         </span>
                       </div>
                       <p className="text-xs text-gray-600 mt-1">
-                        Stel hier je pensioendoel, verwacht rendement, startbedrag en eventuele bestaande ETF&apos;s/aandelen in. Meldingen verschijnen automatisch in je <strong>Strategie Assistent</strong> vanaf min. <strong>€ 200 per aankoop</strong>.
+                        Elk doel houdt zijn eigen virtuele stuks <strong>WEBN.DE</strong> en startkapitaal bij. In de Strategie Assistent worden alle WEBN-potjes samengevoegd tot <strong>1 gecombineerde kooporder (≥ € 200)</strong> om transactiekosten te vermijden.
                       </p>
                     </div>
                     <button
@@ -865,14 +958,24 @@ const StrategyStudioPage = () => {
                       disabled={savingPensionCfg}
                       className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-sm transition-all shrink-0 disabled:opacity-50"
                     >
-                      {savingPensionCfg ? 'Opslaan...' : '💾 Bereken & Opslaan'}
+                      {savingPensionCfg ? 'Opslaan...' : (creatingNewGoal ? '✨ Doel Aanmaken & Berekenen' : '💾 Bereken & Opslaan')}
                     </button>
                   </div>
 
                   {/* Invoervelden */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
                     <div>
-                      <label className="block font-bold text-gray-700 mb-1">Gewenst Eindbedrag op Pensioen (€):</label>
+                      <label className="block font-bold text-gray-700 mb-1">Naam van dit Doel:</label>
+                      <input
+                        type="text"
+                        value={pensionGoalName}
+                        onChange={(e) => setPensionGoalName(e.target.value)}
+                        placeholder="bv. Pensioen of Kind 1"
+                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Gewenst Eindbedrag (€):</label>
                       <input
                         type="number"
                         min="1000"
