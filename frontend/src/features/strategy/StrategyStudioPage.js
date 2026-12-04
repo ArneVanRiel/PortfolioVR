@@ -53,6 +53,7 @@ const StrategyStudioPage = () => {
   const [pensionReturnMode, setPensionReturnMode] = useState('custom'); // 'custom' | 'historical'
   const [pensionCustomReturn, setPensionCustomReturn] = useState('8');
   const [pensionInitialCapital, setPensionInitialCapital] = useState('0');
+  const [pensionStartDate, setPensionStartDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [pensionIncludedIds, setPensionIncludedIds] = useState([]);
   const [savingPensionCfg, setSavingPensionCfg] = useState(false);
 
@@ -105,6 +106,9 @@ const StrategyStudioPage = () => {
         setPensionReturnMode(ps.isCustomReturn ? 'custom' : 'historical');
         setPensionCustomReturn(String(ps.isCustomReturn ? ps.usedAnnualReturnPct : 8));
         setPensionInitialCapital(String(ps.initialCapital || 0));
+        if (etfRes.data.settings?.startDate) {
+          setPensionStartDate(etfRes.data.settings.startDate);
+        }
         setPensionIncludedIds(Array.isArray(ps.includedStockIds) ? ps.includedStockIds : []);
       } else {
         setPensionData(null);
@@ -827,6 +831,7 @@ const StrategyStudioPage = () => {
                     expectedReturnPct: pensionReturnMode === 'custom' ? usedReturnPct : null,
                     initialCapital: startCapNum,
                     includedStockIds: pensionIncludedIds,
+                    startDate: pensionStartDate || new Date().toISOString().split('T')[0],
                     minOrderAmount: 200,
                     calculatedMonthlyBudget: +calcMonthly.toFixed(2)
                   });
@@ -865,7 +870,7 @@ const StrategyStudioPage = () => {
                   </div>
 
                   {/* Invoervelden */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
                     <div>
                       <label className="block font-bold text-gray-700 mb-1">Gewenst Eindbedrag op Pensioen (€):</label>
                       <input
@@ -924,6 +929,16 @@ const StrategyStudioPage = () => {
                         value={pensionInitialCapital}
                         onChange={(e) => setPensionInitialCapital(e.target.value)}
                         className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-black text-gray-900 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Startdatum Strategie:</label>
+                      <input
+                        type="date"
+                        value={pensionStartDate}
+                        onChange={(e) => setPensionStartDate(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-bold text-gray-900 outline-none"
                       />
                     </div>
                   </div>
