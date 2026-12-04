@@ -18,4 +18,10 @@ router.post('/auto-sync-brokers', availableBalanceController.autoSyncBrokerBalan
 // Route om een nieuwe set van beschikbare vermogensdata toe te voegen of bij te werken
 router.post('/update-balance', availableBalanceController.addOrUpdateAvailableBalance);
 
+// Gebruikersspecifieke Cash Rekeningen & Noodbuffer / Doelstellingen
+router.get('/accounts', availableBalanceController.getUserCashAccounts);
+router.post('/accounts', availableBalanceController.saveUserCashAccount);
+router.put('/accounts/bulk', availableBalanceController.bulkSaveUserCashAccounts);
+router.delete('/accounts/:accountId', availableBalanceController.deleteUserCashAccount);
+
 module.exports = router;

@@ -14,53 +14,397 @@ const getBalanceTypes = async (req, res) => {
     }
 };
 
+// ============================================================================
+// GEBRUIKERSSPECIFIEKE CASH REKENINGEN & NOODBUFFER / DOELEN
+// ============================================================================
+async function ensureCashAccountsTableAndSeed(pool, userId) {
+    await pool.request().query(`
+        IF OBJECT_ID('PF_UserCashAccounts', 'U') IS NULL
+        BEGIN
+            CREATE TABLE PF_UserCashAccounts (
+                account_id INT IDENTITY(1,1) PRIMARY KEY,
+                user_id INT NOT NULL,
+                name NVARCHAR(100) NOT NULL,
+                balance_type_id INT NULL,
+                amount DECIMAL(18,2) NOT NULL DEFAULT 0,
+                purpose VARCHAR(40) NOT NULL DEFAULT 'INVESTING',
+                include_in_investable BIT NOT NULL DEFAULT 1,
+                monthly_fixed_expenses DECIMAL(18,2) NOT NULL DEFAULT 0,
+                buffer_months INT NOT NULL DEFAULT 6,
+                is_auto_broker BIT NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT GETDATE(),
+                updated_at DATETIME NOT NULL DEFAULT GETDATE()
+            );
+        END
+    `);
+
+    const countRes = await pool.request()
+        .input('userId', sql.Int, userId)
+        .query('SELECT COUNT(*) AS cnt FROM PF_UserCashAccounts WHERE user_id = @userId');
+
+    if ((countRes.recordset[0]?.cnt || 0) === 0) {
+        // Seed automatisch vanuit bestaande AvailableBalances zodat niets verloren gaat
+        const existingRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query(`
+                WITH Latest AS (
+                    SELECT ab.balance_type_id, abt.type_name, ab.amount,
+                           ROW_NUMBER() OVER (PARTITION BY ab.balance_type_id ORDER BY ab.update_date DESC, ab.balance_id DESC) AS rn
+                    FROM AvailableBalances ab
+                    JOIN AvailableBalanceTypes abt ON ab.balance_type_id = abt.balance_type_id
+                    WHERE ab.user_id = @userId
+                )
+                SELECT balance_type_id, type_name, amount FROM Latest WHERE rn = 1
+            `);
+
+        const rows = existingRes.recordset || [];
+        if (rows.length > 0) {
+            for (const r of rows) {
+                const lower = (r.type_name || '').toLowerCase();
+                const isBroker = Number(r.balance_type_id) === 1 || Number(r.balance_type_id) === 2;
+                const isSavings = lower.includes('spaar');
+                const purpose = isSavings ? 'EMERGENCY_BUFFER' : 'INVESTING';
+                const includeInInvestable = isSavings ? 0 : 1;
+
+                await pool.request()
+                    .input('userId', sql.Int, userId)
+                    .input('name', sql.NVarChar(100), r.type_name)
+                    .input('btId', sql.Int, r.balance_type_id)
+                    .input('amt', sql.Decimal(18, 2), Number(r.amount || 0))
+                    .input('purpose', sql.VarChar(40), purpose)
+                    .input('inc', sql.Bit, includeInInvestable)
+                    .input('isBroker', sql.Bit, isBroker ? 1 : 0)
+                    .query(`
+                        INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, is_auto_broker)
+                        VALUES (@userId, @name, @btId, @amt, @purpose, @inc, @isBroker)
+                    `);
+            }
+        } else {
+            // Standaard basisitems voor nieuwe gebruikers
+            await pool.request()
+                .input('userId', sql.Int, userId)
+                .query(`
+                    INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, is_auto_broker)
+                    VALUES
+                        (@userId, 'Etoro Cash', 1, 0, 'INVESTING', 1, 1),
+                        (@userId, 'Degiro Cash', 2, 0, 'INVESTING', 1, 1),
+                        (@userId, 'Spaarrekening (Noodbuffer)', 4, 0, 'EMERGENCY_BUFFER', 0, 0)
+                `);
+        }
+    }
+}
+
+async function syncUserCashAccountsToAvailableBalances(pool, userId) {
+    const accRes = await pool.request()
+        .input('userId', sql.Int, userId)
+        .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId');
+
+    const accounts = accRes.recordset || [];
+    const byType = new Map();
+    let otherInvestableSum = 0;
+
+    for (const a of accounts) {
+        const amt = a.include_in_investable ? (Number(a.amount) || 0) : 0;
+        const btId = a.balance_type_id ? Number(a.balance_type_id) : null;
+        if (btId && btId !== 7) {
+            byType.set(btId, (byType.get(btId) || 0) + amt);
+        } else {
+            otherInvestableSum += amt;
+        }
+    }
+    byType.set(7, otherInvestableSum);
+
+    const typesRes = await pool.request().query('SELECT balance_type_id FROM AvailableBalanceTypes');
+    const updateDate = new Date();
+
+    for (const t of (typesRes.recordset || [])) {
+        const val = Math.round(((byType.get(t.balance_type_id) || 0)) * 100) / 100;
+        await pool.request()
+            .input('user_id', sql.Int, userId)
+            .input('balance_type_id', sql.Int, t.balance_type_id)
+            .input('amount', sql.Decimal(18, 2), val)
+            .input('update_date', sql.Date, updateDate)
+            .query(`
+                MERGE INTO AvailableBalances AS target
+                USING (SELECT @user_id AS user_id, @balance_type_id AS balance_type_id, @update_date AS update_date) AS source
+                ON target.user_id = source.user_id AND target.balance_type_id = source.balance_type_id AND target.update_date = source.update_date
+                WHEN MATCHED THEN UPDATE SET amount = @amount
+                WHEN NOT MATCHED THEN INSERT (user_id, balance_type_id, amount, update_date) VALUES (@user_id, @balance_type_id, @amount, @update_date);
+            `);
+    }
+}
+
+function formatCashAccountsSummary(accounts) {
+    let totalAllCash = 0;
+    let investableCash = 0;
+    let emergencyBufferCurrent = 0;
+    let emergencyBufferTarget = 0;
+
+    const formatted = accounts.map(a => {
+        const amt = Number(a.amount || 0);
+        const monthlyExp = Number(a.monthly_fixed_expenses || 0);
+        const bufMonths = Number(a.buffer_months || 6);
+        const requiredBuffer = a.purpose === 'EMERGENCY_BUFFER' && monthlyExp > 0
+            ? +(monthlyExp * bufMonths).toFixed(2)
+            : 0;
+
+        totalAllCash += amt;
+        if (a.include_in_investable) investableCash += amt;
+        if (a.purpose === 'EMERGENCY_BUFFER') {
+            emergencyBufferCurrent += amt;
+            if (requiredBuffer > emergencyBufferTarget) emergencyBufferTarget = requiredBuffer;
+        }
+
+        return {
+            account_id: a.account_id,
+            name: a.name,
+            balance_type_id: a.balance_type_id,
+            amount: +amt.toFixed(2),
+            purpose: a.purpose || 'INVESTING',
+            include_in_investable: Boolean(a.include_in_investable),
+            monthly_fixed_expenses: +monthlyExp.toFixed(2),
+            buffer_months: bufMonths,
+            required_buffer: requiredBuffer,
+            is_auto_broker: Boolean(a.is_auto_broker),
+            updated_at: a.updated_at
+        };
+    });
+
+    return {
+        accounts: formatted,
+        totalAllCash: +totalAllCash.toFixed(2),
+        investableCash: +investableCash.toFixed(2),
+        nonInvestableCash: +(totalAllCash - investableCash).toFixed(2),
+        emergencyBufferCurrent: +emergencyBufferCurrent.toFixed(2),
+        emergencyBufferTarget: +emergencyBufferTarget.toFixed(2)
+    };
+}
+
 // Functie om de meest recente beschikbare vermogensdata op te halen voor de ingelogde gebruiker
 const getLatestAvailableBalance = async (req, res) => {
     try {
         const userId = getEffectiveUserId(req);
-        const request = new sql.Request();
-        request.input('userId', sql.Int, userId);
+        const pool = await sql.connect(config);
+        await ensureCashAccountsTableAndSeed(pool, userId);
 
-        const latestBalancesResult = await request.query(`
-            WITH LatestBalances AS (
-                SELECT ab.balance_type_id, abt.type_name, ab.amount, ab.update_date,
-                       ROW_NUMBER() OVER (PARTITION BY ab.balance_type_id ORDER BY ab.update_date DESC, ab.balance_id DESC) as rn
-                FROM AvailableBalances ab
-                JOIN AvailableBalanceTypes abt ON ab.balance_type_id = abt.balance_type_id
-                WHERE ab.user_id = @userId
-            )
-            SELECT balance_type_id, type_name, amount, update_date
-            FROM LatestBalances
-            WHERE rn = 1
-            ORDER BY balance_type_id ASC
-        `);
+        const accRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
 
-        const request2 = new sql.Request();
-        request2.input('userId', sql.Int, userId);
-        const lastUpdateDateResult = await request2.query(`
-            SELECT MAX(update_date) AS last_update_date
-            FROM AvailableBalances
-            WHERE user_id = @userId
-        `);
+        const summary = formatCashAccountsSummary(accRes.recordset || []);
+
+        const lastUpdateDateResult = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT MAX(updated_at) AS last_update_date FROM PF_UserCashAccounts WHERE user_id = @userId');
         const lastUpdateDate = lastUpdateDateResult.recordset[0]?.last_update_date || null;
 
-        let totalAmount = 0;
         const balances = {};
-        latestBalancesResult.recordset.forEach(record => {
-            const amt = parseFloat(record.amount) || 0;
-            balances[record.type_name] = amt;
-            totalAmount += amt;
+        summary.accounts.forEach(a => {
+            if (a.include_in_investable) {
+                balances[a.name] = a.amount;
+            }
         });
 
         res.status(200).json({
-            totalAmount: Math.round(totalAmount * 100) / 100,
-            lastUpdateDate: lastUpdateDate,
-            balances: balances
+            totalAmount: summary.investableCash,
+            totalAllCash: summary.totalAllCash,
+            nonInvestableCash: summary.nonInvestableCash,
+            emergencyBufferCurrent: summary.emergencyBufferCurrent,
+            emergencyBufferTarget: summary.emergencyBufferTarget,
+            lastUpdateDate,
+            balances,
+            accounts: summary.accounts
         });
 
     } catch (err) {
         console.error('Fout bij ophalen meest recente saldo:', err);
         res.status(500).json({ message: 'Fout bij het ophalen van het meest recente vermogen.', error: err.message });
+    }
+};
+
+const getUserCashAccounts = async (req, res) => {
+    try {
+        const userId = getEffectiveUserId(req);
+        const pool = await sql.connect(config);
+        await ensureCashAccountsTableAndSeed(pool, userId);
+
+        const accRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
+
+        res.json(formatCashAccountsSummary(accRes.recordset || []));
+    } catch (err) {
+        console.error('Fout bij ophalen cash rekeningen:', err);
+        res.status(500).json({ message: 'Kon cash rekeningen niet ophalen: ' + err.message });
+    }
+};
+
+const saveUserCashAccount = async (req, res) => {
+    try {
+        if (req.user?.role === 'demo') {
+            return res.status(403).json({ message: 'Demo-account kan geen cash rekeningen wijzigen.' });
+        }
+        const userId = getEffectiveUserId(req);
+        const {
+            account_id,
+            name,
+            amount,
+            purpose = 'INVESTING',
+            include_in_investable,
+            monthly_fixed_expenses = 0,
+            buffer_months = 6
+        } = req.body || {};
+
+        if (!name || !String(name).trim()) {
+            return res.status(400).json({ message: 'Naam van de rekening/pot is verplicht.' });
+        }
+
+        const pool = await sql.connect(config);
+        await ensureCashAccountsTableAndSeed(pool, userId);
+
+        const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(purpose)
+            ? purpose
+            : 'INVESTING';
+        const effInclude = include_in_investable !== undefined
+            ? Boolean(include_in_investable)
+            : (cleanPurpose === 'INVESTING');
+
+        if (account_id) {
+            await pool.request()
+                .input('accId', sql.Int, Number(account_id))
+                .input('userId', sql.Int, userId)
+                .input('name', sql.NVarChar(100), String(name).trim())
+                .input('amt', sql.Decimal(18, 2), Number(amount || 0))
+                .input('purpose', sql.VarChar(40), cleanPurpose)
+                .input('inc', sql.Bit, effInclude ? 1 : 0)
+                .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(monthly_fixed_expenses || 0)))
+                .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(buffer_months || 6))))
+                .query(`
+                    UPDATE PF_UserCashAccounts
+                    SET name = @name,
+                        amount = CASE WHEN is_auto_broker = 1 THEN amount ELSE @amt END,
+                        purpose = @purpose,
+                        include_in_investable = @inc,
+                        monthly_fixed_expenses = @mExp,
+                        buffer_months = @bMonths,
+                        updated_at = GETDATE()
+                    WHERE account_id = @accId AND user_id = @userId
+                `);
+        } else {
+            await pool.request()
+                .input('userId', sql.Int, userId)
+                .input('name', sql.NVarChar(100), String(name).trim())
+                .input('amt', sql.Decimal(18, 2), Number(amount || 0))
+                .input('purpose', sql.VarChar(40), cleanPurpose)
+                .input('inc', sql.Bit, effInclude ? 1 : 0)
+                .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(monthly_fixed_expenses || 0)))
+                .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(buffer_months || 6))))
+                .query(`
+                    INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, monthly_fixed_expenses, buffer_months, is_auto_broker)
+                    VALUES (@userId, @name, NULL, @amt, @purpose, @inc, @mExp, @bMonths, 0)
+                `);
+        }
+
+        await syncUserCashAccountsToAvailableBalances(pool, userId);
+
+        const accRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
+
+        res.json({
+            message: `Cash rekening "${String(name).trim()}" opgeslagen!`,
+            ...formatCashAccountsSummary(accRes.recordset || [])
+        });
+    } catch (err) {
+        console.error('Fout bij opslaan cash rekening:', err);
+        res.status(500).json({ message: 'Kon cash rekening niet opslaan: ' + err.message });
+    }
+};
+
+const bulkSaveUserCashAccounts = async (req, res) => {
+    try {
+        if (req.user?.role === 'demo') {
+            return res.status(403).json({ message: 'Demo-account kan geen cash rekeningen wijzigen.' });
+        }
+        const userId = getEffectiveUserId(req);
+        const { accounts } = req.body || {};
+        if (!Array.isArray(accounts)) {
+            return res.status(400).json({ message: 'Ongeldige rekeningenlijst.' });
+        }
+
+        const pool = await sql.connect(config);
+        await ensureCashAccountsTableAndSeed(pool, userId);
+
+        for (const acc of accounts) {
+            if (!acc.account_id) continue;
+            const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(acc.purpose)
+                ? acc.purpose
+                : 'INVESTING';
+            await pool.request()
+                .input('accId', sql.Int, Number(acc.account_id))
+                .input('userId', sql.Int, userId)
+                .input('name', sql.NVarChar(100), String(acc.name || 'Rekening').trim())
+                .input('amt', sql.Decimal(18, 2), Number(acc.amount || 0))
+                .input('purpose', sql.VarChar(40), cleanPurpose)
+                .input('inc', sql.Bit, acc.include_in_investable ? 1 : 0)
+                .input('mExp', sql.Decimal(18, 2), Math.max(0, Number(acc.monthly_fixed_expenses || 0)))
+                .input('bMonths', sql.Int, Math.max(1, Math.min(60, Number(acc.buffer_months || 6))))
+                .query(`
+                    UPDATE PF_UserCashAccounts
+                    SET name = @name,
+                        amount = @amt,
+                        purpose = @purpose,
+                        include_in_investable = @inc,
+                        monthly_fixed_expenses = @mExp,
+                        buffer_months = @bMonths,
+                        updated_at = GETDATE()
+                    WHERE account_id = @accId AND user_id = @userId
+                `);
+        }
+
+        await syncUserCashAccountsToAvailableBalances(pool, userId);
+
+        const accRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
+
+        res.json({
+            message: 'Alle cash rekeningen en doelen opgeslagen!',
+            ...formatCashAccountsSummary(accRes.recordset || [])
+        });
+    } catch (err) {
+        console.error('Fout bij opslaan cash rekeningen:', err);
+        res.status(500).json({ message: 'Kon cash rekeningen niet opslaan: ' + err.message });
+    }
+};
+
+const deleteUserCashAccount = async (req, res) => {
+    try {
+        if (req.user?.role === 'demo') {
+            return res.status(403).json({ message: 'Demo-account kan geen cash rekeningen verwijderen.' });
+        }
+        const userId = getEffectiveUserId(req);
+        const { accountId } = req.params;
+        const pool = await sql.connect(config);
+
+        await pool.request()
+            .input('accId', sql.Int, Number(accountId))
+            .input('userId', sql.Int, userId)
+            .query('DELETE FROM PF_UserCashAccounts WHERE account_id = @accId AND user_id = @userId AND is_auto_broker = 0');
+
+        await syncUserCashAccountsToAvailableBalances(pool, userId);
+
+        const accRes = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
+
+        res.json({
+            message: 'Cash rekening verwijderd.',
+            ...formatCashAccountsSummary(accRes.recordset || [])
+        });
+    } catch (err) {
+        console.error('Fout bij verwijderen cash rekening:', err);
+        res.status(500).json({ message: 'Kon cash rekening niet verwijderen: ' + err.message });
     }
 };
 
@@ -107,6 +451,17 @@ const addOrUpdateAvailableBalance = async (req, res) => {
                 `);
         }
         await transaction.commit();
+
+        // Sync ook naar PF_UserCashAccounts indien de tabel bestaat
+        try {
+            await ensureCashAccountsTableAndSeed(pool, userId);
+            await pool.request().input('uid', sql.Int, userId).input('amt', sql.Decimal(18, 2), Math.round(etoroEur * 100) / 100)
+                .query('UPDATE PF_UserCashAccounts SET amount = @amt, updated_at = GETDATE() WHERE user_id = @uid AND balance_type_id = 1');
+            await pool.request().input('uid', sql.Int, userId).input('amt', sql.Decimal(18, 2), Math.round(degiroEur * 100) / 100)
+                .query('UPDATE PF_UserCashAccounts SET amount = @amt, updated_at = GETDATE() WHERE user_id = @uid AND balance_type_id = 2');
+        } catch (syncAccErr) {
+            // niet kritiek
+        }
         res.status(201).json({ message: 'Beschikbaar vermogen succesvol bijgewerkt.' });
     } catch (err) {
         if (transaction) {
@@ -375,6 +730,17 @@ const autoSyncBrokerBalancesInternal = async (userId = 1) => {
         }
         await transaction.commit();
 
+        // Sync ook naar PF_UserCashAccounts indien de tabel bestaat
+        try {
+            await ensureCashAccountsTableAndSeed(pool, userId);
+            await pool.request().input('uid', sql.Int, userId).input('amt', sql.Decimal(18, 2), Math.round(etoroEur * 100) / 100)
+                .query('UPDATE PF_UserCashAccounts SET amount = @amt, updated_at = GETDATE() WHERE user_id = @uid AND balance_type_id = 1');
+            await pool.request().input('uid', sql.Int, userId).input('amt', sql.Decimal(18, 2), Math.round(degiroEur * 100) / 100)
+                .query('UPDATE PF_UserCashAccounts SET amount = @amt, updated_at = GETDATE() WHERE user_id = @uid AND balance_type_id = 2');
+        } catch (syncAccErr) {
+            // niet kritiek
+        }
+
         return {
             success: true,
             syncedBalances: {
@@ -415,5 +781,9 @@ module.exports = {
     addOrUpdateAvailableBalance,
     getBrokerCash,
     autoSyncBrokerBalances,
-    autoSyncBrokerBalancesInternal
+    autoSyncBrokerBalancesInternal,
+    getUserCashAccounts,
+    saveUserCashAccount,
+    bulkSaveUserCashAccounts,
+    deleteUserCashAccount
 };

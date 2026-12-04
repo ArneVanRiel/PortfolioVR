@@ -3,13 +3,27 @@ import { createPortal } from 'react-dom';
 import http from '../../http-common';
 import { useIncognito } from '../../hooks/useIncognito';
 
+const PURPOSE_OPTIONS = [
+  { id: 'INVESTING', label: '📈 Beleggen (Beschikbaar)', defaultInvestable: true, badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  { id: 'EMERGENCY_BUFFER', label: '🛡️ Noodbuffer (Niet beleggen)', defaultInvestable: false, badgeClass: 'bg-amber-100 text-amber-900 border-amber-200' },
+  { id: 'SAVINGS_GOAL', label: '🏦 Spaardoel (Niet beleggen)', defaultInvestable: false, badgeClass: 'bg-blue-100 text-blue-800 border-blue-200' },
+  { id: 'DAILY_EXPENSES', label: '💳 Dagelijkse Uitgaven (Niet beleggen)', defaultInvestable: false, badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' }
+];
+
 const HeaderBalanceDisplay = () => {
-  const [balance, setBalance] = useState(0);
+  const [balance, setBalance] = useState(0); // Belegbaar cash
+  const [totalAllCash, setTotalAllCash] = useState(0); // Alle cash samen incl. noodbuffer/spaarrekening
   const [investedValue, setInvestedValue] = useState(0);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [balanceTypes, setBalanceTypes] = useState([]);
-  const [currentInputBalances, setCurrentInputBalances] = useState({});
+  const [accounts, setAccounts] = useState([]);
   const [brokerCash, setBrokerCash] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccAmount, setNewAccAmount] = useState('');
+  const [newAccPurpose, setNewAccPurpose] = useState('EMERGENCY_BUFFER');
+  const [newAccInclude, setNewAccInclude] = useState(false);
+  const [newAccMonthlyExpenses, setNewAccMonthlyExpenses] = useState('1500');
+  const [newAccBufferMonths, setNewAccBufferMonths] = useState('6');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const isIncognito = useIncognito();
@@ -47,6 +61,7 @@ const HeaderBalanceDisplay = () => {
     try {
       const balRes = await http.get('/balance/available/latest-balance');
       setBalance(balRes.data?.totalAmount || 0);
+      setTotalAllCash(balRes.data?.totalAllCash ?? balRes.data?.totalAmount ?? 0);
     } catch (err) {
       console.error("Failed to fetch available balance:", err);
     }
@@ -73,30 +88,20 @@ const HeaderBalanceDisplay = () => {
   const handleDoubleClick = async () => {
     if (isDemo) return;
     try {
-      const [typesRes, cashRes, balRes] = await Promise.all([
-        balanceTypes.length > 0 ? Promise.resolve({ data: balanceTypes }) : http.get('/balance/available/balance-types'),
-        fetchBrokerCash(),
-        http.get('/balance/available/latest-balance')
+      const [accRes, cashRes] = await Promise.all([
+        http.get('/balance/available/accounts'),
+        fetchBrokerCash()
       ]);
-      const types = typesRes?.data || balanceTypes;
-      if (balanceTypes.length === 0 && types.length > 0) {
-        setBalanceTypes(types);
-      }
-      const { totalAmount, balances } = balRes.data || {};
-      setBalance(totalAmount || 0);
-
-      const initialInput = {};
-      types.forEach(type => {
-        const tName = type.type_name.toLowerCase();
-        if (tName.includes('etoro')) {
-          initialInput[type.balance_type_id] = (cashRes?.suggestedBalances?.[1] ?? cashRes?.etoro?.amountEur ?? balances?.[type.type_name] ?? 0);
-        } else if (tName.includes('degiro')) {
-          initialInput[type.balance_type_id] = (cashRes?.suggestedBalances?.[2] ?? cashRes?.degiro?.amountEur ?? balances?.[type.type_name] ?? 0);
-        } else {
-          initialInput[type.balance_type_id] = balances?.[type.type_name] !== undefined ? balances[type.type_name] : '';
+      const list = accRes.data?.accounts || [];
+      setAccounts(list.map(a => {
+        if (a.balance_type_id === 1 && cashRes?.suggestedBalances?.[1] !== undefined) {
+          return { ...a, amount: cashRes.suggestedBalances[1] };
         }
-      });
-      setCurrentInputBalances(initialInput);
+        if (a.balance_type_id === 2 && cashRes?.suggestedBalances?.[2] !== undefined) {
+          return { ...a, amount: cashRes.suggestedBalances[2] };
+        }
+        return a;
+      }));
       setShowUpdateModal(true);
     } catch (err) {
       console.error('Fout bij openen saldo modal:', err);
@@ -105,32 +110,86 @@ const HeaderBalanceDisplay = () => {
 
   const handleCloseModal = () => {
     setShowUpdateModal(false);
+    setShowAddForm(false);
     setError('');
   };
 
-  const handleInputChange = (balanceTypeId, value) => {
-    const numericValue = value.replace(/[^0-9.]/g, '');
-    setCurrentInputBalances(prev => ({
-      ...prev,
-      [balanceTypeId]: numericValue,
+  const handleAccountFieldChange = (accountId, field, value) => {
+    setAccounts(prev => prev.map(acc => {
+      if (acc.account_id !== accountId) return acc;
+      const updated = { ...acc, [field]: value };
+      if (field === 'purpose') {
+        const opt = PURPOSE_OPTIONS.find(o => o.id === value);
+        if (opt) updated.include_in_investable = opt.defaultInvestable;
+      }
+      return updated;
     }));
   };
 
-  // Bereken live totaal in de modal
-  const modalLiveTotal = Object.values(currentInputBalances).reduce((sum, val) => {
-    const num = parseFloat(val);
-    return sum + (isNaN(num) ? 0 : num);
-  }, 0);
+  const handleAddNewAccount = async (e) => {
+    e.preventDefault();
+    if (!newAccName.trim()) {
+      setError('Geef een naam op voor deze rekening of buffer.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const res = await http.post('/balance/available/accounts', {
+        name: newAccName.trim(),
+        amount: parseFloat(newAccAmount || 0) || 0,
+        purpose: newAccPurpose,
+        include_in_investable: newAccInclude,
+        monthly_fixed_expenses: newAccPurpose === 'EMERGENCY_BUFFER' ? (parseFloat(newAccMonthlyExpenses || 0) || 0) : 0,
+        buffer_months: newAccPurpose === 'EMERGENCY_BUFFER' ? (parseInt(newAccBufferMonths || 6, 10) || 6) : 6
+      });
+      setAccounts(res.data?.accounts || []);
+      setNewAccName('');
+      setNewAccAmount('');
+      setShowAddForm(false);
+      await fetchLatestBalanceOnly();
+      window.dispatchEvent(new Event('availableBalanceUpdated'));
+    } catch (err) {
+      setError(err.response?.data?.message || 'Kon nieuwe rekening niet toevoegen.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteAccount = async (accountId) => {
+    if (!window.confirm('Weet je zeker dat je deze cash-rekening wilt verwijderen?')) return;
+    setLoading(true);
+    try {
+      const res = await http.delete(`/balance/available/accounts/${accountId}`);
+      setAccounts(res.data?.accounts || []);
+      await fetchLatestBalanceOnly();
+      window.dispatchEvent(new Event('availableBalanceUpdated'));
+    } catch (err) {
+      setError(err.response?.data?.message || 'Kon rekening niet verwijderen.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Bereken live totalen in de modal
+  const modalAllCashTotal = accounts.reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
+  const modalInvestableTotal = accounts
+    .filter(a => a.include_in_investable)
+    .reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
+  const modalBufferTotal = modalAllCashTotal - modalInvestableTotal;
 
   const handleSubmitUpdate = async () => {
     setLoading(true);
+    setError('');
     try {
-      const balancesToUpdate = balanceTypes.map(type => ({
-        balance_type_id: type.balance_type_id,
-        amount: parseFloat(currentInputBalances[type.balance_type_id] || 0)
-      }));
-
-      await http.post('/balance/available/update-balance', { balances: balancesToUpdate });
+      await http.put('/balance/available/accounts/bulk', {
+        accounts: accounts.map(a => ({
+          ...a,
+          amount: parseFloat(a.amount) || 0,
+          monthly_fixed_expenses: parseFloat(a.monthly_fixed_expenses) || 0,
+          buffer_months: parseInt(a.buffer_months, 10) || 6
+        }))
+      });
       handleCloseModal();
       await fetchLatestBalanceOnly();
       window.dispatchEvent(new Event('availableBalanceUpdated'));
@@ -157,8 +216,15 @@ const HeaderBalanceDisplay = () => {
         <div className="h-6 w-px bg-gray-200"></div>
 
         {/* Beschikbaar Saldo */}
-        <div onDoubleClick={handleDoubleClick} onClick={handleDoubleClick} className={`${isDemo ? '' : 'cursor-pointer'} select-none`} title={isDemo ? '' : 'Klik om aan te passen'}>
-          <span className="text-[10px] sm:text-xs font-semibold text-gray-400 uppercase tracking-wider block">Beschikbaar</span>
+        <div
+          onDoubleClick={handleDoubleClick}
+          onClick={handleDoubleClick}
+          className={`${isDemo ? '' : 'cursor-pointer'} select-none`}
+          title={isDemo ? '' : `Belegbaar cash: €${balance.toFixed(2)} | Totaal incl. buffers/spaarrekening: €${totalAllCash.toFixed(2)} (Klik om rekeningen & noodbuffer te beheren)`}
+        >
+          <span className="text-[10px] sm:text-xs font-semibold text-gray-400 uppercase tracking-wider block">
+            Belegbaar Cash
+          </span>
           <p className="text-sm md:text-base font-black text-emerald-600 privacy-blur leading-tight">
             {isIncognito ? '€ ••••••' : `€${balance.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </p>
@@ -180,77 +246,286 @@ const HeaderBalanceDisplay = () => {
         </span>
       </div>
 
-      {/* Modal voor aanpassen */}
+      {/* Modal voor Cash Rekeningen, Doelen & Noodbuffer */}
       {showUpdateModal && createPortal(
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
-          <div className="bg-white p-6 rounded-3xl shadow-2xl w-full max-w-md border border-gray-100 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white p-6 rounded-3xl shadow-2xl w-full max-w-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-3 border-b pb-3">
               <div>
-                <h3 className="text-lg font-black text-gray-900">Pas Beschikbaar Vermogen Aan</h3>
-                <p className="text-xs text-gray-500">Platform cash wordt automatisch gekoppeld</p>
+                <h3 className="text-lg font-black text-gray-900">Cash Rekeningen, Doelen &amp; Noodbuffer</h3>
+                <p className="text-xs text-gray-500">
+                  Voeg al je rekeningen toe (incl. spaarrekening) en bepaal per item of het beschikbaar is om te beleggen of gereserveerd blijft als noodbuffer.
+                </p>
               </div>
-              <button onClick={handleCloseModal} className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center font-bold">
+              <button onClick={handleCloseModal} className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600 flex items-center justify-center font-bold shrink-0">
                 ✕
               </button>
             </div>
 
             {error && <p className="text-rose-600 text-xs font-semibold mb-3 p-2 bg-rose-50 rounded-lg">{error}</p>}
 
-            {/* Live Totaal Banner */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl mb-4 flex items-center justify-between">
-              <span className="text-xs font-bold text-gray-600 uppercase tracking-wider">Totaal Vermogen:</span>
-              <span className="text-lg font-black text-emerald-600">
-                € {modalLiveTotal.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
+            {/* Live Totalen Banner: Totaal alle rekeningen vs. Noodbuffer/Spaar vs. Belegbaar */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-4">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl">
+                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Totaal Alle Rekeningen</span>
+                <span className="text-base font-black text-gray-900">
+                  € {modalAllCashTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl">
+                <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">🛡️ Noodbuffer / Niet Beleggen</span>
+                <span className="text-base font-black text-amber-900">
+                  € {modalBufferTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl">
+                <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">📈 Belegbaar Investeringsbedrag</span>
+                <span className="text-base font-black text-emerald-700">
+                  € {modalInvestableTotal.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
             </div>
 
-            <div className="space-y-3.5">
-              {balanceTypes.map(type => {
-                const tName = type.type_name.toLowerCase();
-                const isEtoro = tName.includes('etoro');
-                const isDegiro = tName.includes('degiro');
-                const isBroker = isEtoro || isDegiro;
+            {/* Knop om nieuw cash-item toe te voegen */}
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-black text-gray-700 uppercase tracking-wider">Jouw Cash Rekeningen ({accounts.length})</span>
+              <button
+                type="button"
+                onClick={() => setShowAddForm(v => !v)}
+                className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-black transition-colors"
+              >
+                {showAddForm ? 'Sluiten ✕' : '+ Nieuwe Rekening / Buffer'}
+              </button>
+            </div>
 
-                return (
-                  <div key={type.balance_type_id} className={isBroker ? 'p-2.5 rounded-2xl bg-emerald-50/50 border border-emerald-100' : ''}>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className={`block text-xs font-bold ${isBroker ? 'text-emerald-950' : 'text-gray-700'}`}>
-                        {type.type_name}
-                      </label>
-                      {isBroker && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
-                          🔒 Auto (Gekoppeld)
-                        </span>
-                      )}
-                    </div>
+            {showAddForm && (
+              <form onSubmit={handleAddNewAccount} className="p-4 mb-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Naam rekening / pot:</label>
+                    <input
+                      type="text"
+                      value={newAccName}
+                      onChange={(e) => setNewAccName(e.target.value)}
+                      placeholder="bv. Spaarrekening Belfius"
+                      className="w-full px-3 py-1.5 bg-white border border-indigo-300 rounded-xl font-bold text-gray-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Huidig Saldo (€):</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={newAccAmount}
+                      onChange={(e) => setNewAccAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3 py-1.5 bg-white border border-indigo-300 rounded-xl font-bold text-gray-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Doel van deze cash:</label>
+                    <select
+                      value={newAccPurpose}
+                      onChange={(e) => {
+                        const p = e.target.value;
+                        setNewAccPurpose(p);
+                        const opt = PURPOSE_OPTIONS.find(o => o.id === p);
+                        if (opt) setNewAccInclude(opt.defaultInvestable);
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-white border border-indigo-300 rounded-xl font-bold text-gray-900"
+                    >
+                      {PURPOSE_OPTIONS.map(o => (
+                        <option key={o.id} value={o.id}>{o.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
 
-                    {isEtoro && brokerCash && (
-                      <span className="text-[11px] text-emerald-700 block mb-1">
-                        Live op eToro: ${brokerCash.etoro?.amount?.toFixed(2)} USD (omgerekend naar EUR)
-                      </span>
-                    )}
-                    {isDegiro && brokerCash && (
-                      <span className="text-[11px] text-emerald-700 block mb-1">
-                        Live op DeGiro: € {brokerCash.degiro?.amount?.toFixed(2)} EUR
-                      </span>
-                    )}
-
-                    <div className="relative">
-                      <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400 font-bold text-xs">€</span>
+                {newAccPurpose === 'EMERGENCY_BUFFER' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 bg-amber-50 rounded-xl border border-amber-200">
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Vaste maandelijkse kosten (€/mnd):</label>
                       <input
-                        type="text"
-                        readOnly={isBroker}
-                        disabled={isBroker}
-                        className={`block w-full pl-8 pr-3 py-2 rounded-xl text-sm border font-semibold ${
-                          isBroker 
-                            ? 'bg-emerald-100/40 border-emerald-200 text-emerald-950 cursor-not-allowed' 
-                            : 'bg-white border-gray-200 text-gray-900 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500'
-                        }`}
-                        value={currentInputBalances[type.balance_type_id] || ''}
-                        onChange={(e) => !isBroker && handleInputChange(type.balance_type_id, e.target.value)}
-                        placeholder="0.00"
+                        type="number"
+                        step="50"
+                        value={newAccMonthlyExpenses}
+                        onChange={(e) => setNewAccMonthlyExpenses(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
                       />
                     </div>
+                    <div>
+                      <label className="block font-bold text-amber-900 mb-1">Aantal maanden buffer (bv. 6×):</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="36"
+                        value={newAccBufferMonths}
+                        onChange={(e) => setNewAccBufferMonths(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-gray-900"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-1">
+                  <label className="inline-flex items-center gap-2 font-bold text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newAccInclude}
+                      onChange={(e) => setNewAccInclude(e.target.checked)}
+                      className="w-4 h-4 text-emerald-600 rounded"
+                    />
+                    <span>Telt mee voor beschikbaar investeringsbedrag</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow-xs"
+                  >
+                    Toevoegen
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-3">
+              {accounts.map(acc => {
+                const isBroker = Boolean(acc.is_auto_broker);
+                const isEmergency = acc.purpose === 'EMERGENCY_BUFFER';
+                const reqBuffer = isEmergency && Number(acc.monthly_fixed_expenses || 0) > 0
+                  ? Number(acc.monthly_fixed_expenses) * Number(acc.buffer_months || 6)
+                  : 0;
+                const bufferPct = reqBuffer > 0 ? Math.min(100, Math.round((Number(acc.amount || 0) / reqBuffer) * 100)) : 0;
+
+                return (
+                  <div
+                    key={acc.account_id}
+                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                      acc.include_in_investable
+                        ? 'bg-emerald-50/40 border-emerald-200'
+                        : 'bg-amber-50/40 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={acc.name}
+                          readOnly={isBroker}
+                          onChange={(e) => handleAccountFieldChange(acc.account_id, 'name', e.target.value)}
+                          className={`text-xs font-black px-2 py-1 rounded-lg border ${
+                            isBroker ? 'bg-transparent border-transparent text-emerald-950' : 'bg-white border-gray-200 text-gray-900'
+                          }`}
+                        />
+                        {isBroker && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            🔒 Auto Broker
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-gray-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(acc.include_in_investable)}
+                            onChange={(e) => handleAccountFieldChange(acc.account_id, 'include_in_investable', e.target.checked)}
+                            className="w-3.5 h-3.5 text-emerald-600 rounded"
+                          />
+                          <span>Belegbaar</span>
+                        </label>
+                        {!isBroker && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount(acc.account_id)}
+                            className="text-rose-500 hover:text-rose-700 text-xs font-bold px-1.5"
+                            title="Verwijder rekening"
+                          >
+                            🗑️
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="relative">
+                        <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400 font-bold text-xs">€</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          readOnly={isBroker}
+                          disabled={isBroker}
+                          className={`block w-full pl-8 pr-3 py-1.5 rounded-xl text-xs border font-bold ${
+                            isBroker
+                              ? 'bg-emerald-100/40 border-emerald-200 text-emerald-950 cursor-not-allowed'
+                              : 'bg-white border-gray-200 text-gray-900'
+                          }`}
+                          value={acc.amount}
+                          onChange={(e) => !isBroker && handleAccountFieldChange(acc.account_id, 'amount', e.target.value)}
+                        />
+                      </div>
+
+                      <select
+                        value={acc.purpose}
+                        onChange={(e) => handleAccountFieldChange(acc.account_id, 'purpose', e.target.value)}
+                        className="px-2.5 py-1.5 bg-white border border-gray-200 rounded-xl text-xs font-bold text-gray-800"
+                      >
+                        {PURPOSE_OPTIONS.map(o => (
+                          <option key={o.id} value={o.id}>{o.label}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Noodbuffer instelling (bijv. 6x maand vaste kosten) */}
+                    {isEmergency && (
+                      <div className="p-2.5 rounded-xl bg-white border border-amber-200 space-y-2 text-[11px]">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-gray-500 font-bold block">Vaste kosten / maand (€):</span>
+                            <input
+                              type="number"
+                              step="50"
+                              value={acc.monthly_fixed_expenses || ''}
+                              onChange={(e) => handleAccountFieldChange(acc.account_id, 'monthly_fixed_expenses', e.target.value)}
+                              placeholder="bv. 1500"
+                              className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-gray-500 font-bold block">Aantal maanden buffer:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="36"
+                              value={acc.buffer_months || 6}
+                              onChange={(e) => handleAccountFieldChange(acc.account_id, 'buffer_months', e.target.value)}
+                              className="w-full mt-0.5 px-2 py-1 bg-amber-50/40 border border-amber-200 rounded-lg font-bold text-gray-900"
+                            />
+                          </div>
+                        </div>
+
+                        {reqBuffer > 0 && (
+                          <div>
+                            <div className="flex items-center justify-between font-bold mb-1">
+                              <span className="text-amber-900">
+                                Doel: {acc.buffer_months}× €{Number(acc.monthly_fixed_expenses).toLocaleString('nl-BE')} = €{reqBuffer.toLocaleString('nl-BE')}
+                              </span>
+                              <span className={Number(acc.amount) >= reqBuffer ? 'text-emerald-700' : 'text-amber-700'}>
+                                {Number(acc.amount) >= reqBuffer
+                                  ? `✓ Op orde (+€${(Number(acc.amount) - reqBuffer).toLocaleString('nl-BE')})`
+                                  : `${bufferPct}% (nog €${(reqBuffer - Number(acc.amount)).toLocaleString('nl-BE')} tekort)`}
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${Number(acc.amount) >= reqBuffer ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                                style={{ width: `${bufferPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -261,7 +536,7 @@ const HeaderBalanceDisplay = () => {
                 Annuleren
               </button>
               <button onClick={handleSubmitUpdate} disabled={loading} className="px-5 py-2.5 bg-indigo-600 text-white text-xs font-extrabold rounded-xl hover:bg-indigo-700 transition-all disabled:opacity-50 shadow-md">
-                {loading ? 'Bezig...' : 'Opslaan'}
+                {loading ? 'Bezig...' : 'Alle Rekeningen Opslaan'}
               </button>
             </div>
           </div>
