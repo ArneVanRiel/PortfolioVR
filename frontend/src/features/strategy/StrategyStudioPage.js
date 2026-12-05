@@ -34,16 +34,25 @@ const StrategyStudioPage = () => {
     }
   }, [isAdmin, activeTab]);
 
-  // Mijn Actieve Strategieën & Prioriteit state (verplaatst vanuit Strategie Assistent naar Strategie Builder)
+  // Mijn Doelen & Prioriteit state
   const [myStrategyConfig, setMyStrategyConfig] = useState(null);
   const [allStrategiesList, setAllStrategiesList] = useState([]);
   const [activeStrategiesDraft, setActiveStrategiesDraft] = useState([]);
   const [showAddStrategyForm, setShowAddStrategyForm] = useState(false);
-  const [newStratId, setNewStratId] = useState(1);
+  const [newGoalName, setNewGoalName] = useState('');
+  const [newGoalMode, setNewGoalMode] = useState('target_amount'); // 'target_amount' | 'dip_buying' | 'fixed_monthly' | 'remainder'
+  const [newGoalTargetAmount, setNewGoalTargetAmount] = useState('500000');
+  const [newGoalYears, setNewGoalYears] = useState('35');
+  const [newGoalPaused, setNewGoalPaused] = useState(false);
+  const [newGoalIncludedIds, setNewGoalIncludedIds] = useState([]);
+  const [availableHoldingsForGoal, setAvailableHoldingsForGoal] = useState([]);
+  const [selectedTableGoalEntryId, setSelectedTableGoalEntryId] = useState(null);
+  const [investableCashPool, setInvestableCashPool] = useState(0);
+  const [newStratId, setNewStratId] = useState(''); // '' = geen strategie gekoppeld
   const [newStratPriority, setNewStratPriority] = useState(1);
-  const [newStratFundingMode, setNewStratFundingMode] = useState('available_cash');
-  const [newStratMonthlyBudget, setNewStratMonthlyBudget] = useState(500);
-  const [newStratAllowSelling, setNewStratAllowSelling] = useState('full_strategy');
+  const [newStratFundingMode, setNewStratFundingMode] = useState('monthly_amount');
+  const [newStratMonthlyBudget, setNewStratMonthlyBudget] = useState(200);
+  const [newStratAllowSelling, setNewStratAllowSelling] = useState('buy_only');
   const [savingConfigType, setSavingConfigType] = useState('');
 
   // Pensioen / Multi-Doel (WEBN) Calculator & Instellingen state (op Strategie Builder pagina)
@@ -72,34 +81,55 @@ const StrategyStudioPage = () => {
 
   const fetchMyStrategyConfig = useCallback(async () => {
     try {
-      const [cfgRes, listRes, etfRes] = await Promise.all([
+      const [cfgRes, listRes, etfRes, balRes] = await Promise.all([
         http.get('/strategies/my-config'),
         http.get('/strategies'),
-        http.get(`/portfolio/etf-strategy?userId=${uid || 1}`).catch(() => ({ data: null }))
+        http.get(`/portfolio/etf-strategy?userId=${uid || 1}`).catch(() => ({ data: null })),
+        http.get(`/balance/available?userId=${uid || 1}`).catch(() => ({ data: null }))
       ]);
+      if (balRes?.data) {
+        const cashVal = Number(balRes.data.totalAmount ?? balRes.data.investableCash ?? balRes.data.availableCash ?? 0);
+        setInvestableCashPool(Math.max(0, cashVal));
+      }
       if (cfgRes.data) {
         setMyStrategyConfig(cfgRes.data);
         const activeList = Array.isArray(cfgRes.data.activeStrategies) ? cfgRes.data.activeStrategies : [];
         setActiveStrategiesDraft(
-          activeList.map((item, idx) => ({
-            entry_id: item.entry_id,
-            strategy_id: Number(item.strategy_id),
-            name: item.name,
-            strategy_type: item.strategy_type || 'STOCKS',
-            priority_order: Number(item.priority_order || idx + 1),
-            funding_mode: item.funding_mode || (item.strategy_type === 'ETF' ? 'monthly_amount' : 'available_cash'),
-            monthly_budget: Number(item.monthly_budget ?? (item.strategy_type === 'ETF' ? 450 : 500)),
-            allow_selling: item.allow_selling || (item.strategy_type === 'ETF' ? 'buy_only' : 'full_strategy'),
-            activated_at: item.activated_at
-          }))
+          activeList.map((item, idx) => {
+            const cfg = item.custom_config || {};
+            return {
+              entry_id: item.active_entry_id || item.entry_id,
+              strategy_id: item.strategy_id || '',
+              has_strategy: Boolean(item.strategy_id),
+              name: cfg.goalName || item.name || 'Doel',
+              goal_name: cfg.goalName || item.name || 'Doel',
+              goal_mode: cfg.goalMode || (item.strategy_type === 'ETF' ? 'target_amount' : 'remainder'),
+              target_amount: cfg.targetAmount ?? '',
+              years_to_goal: cfg.yearsToGoal ?? cfg.yearsToPension ?? '',
+              invest_timing: cfg.investTiming || '',
+              included_stock_ids: Array.isArray(cfg.includedStockIds) ? cfg.includedStockIds : [],
+              is_paused: Boolean(cfg.isPaused),
+              base_strategy_name: item.base_strategy_name || null,
+              strategy_type: item.strategy_type || 'GOAL_ONLY',
+              priority_order: Number(item.priority_order || idx + 1),
+              funding_mode: item.funding_mode || (item.strategy_type === 'ETF' ? 'monthly_amount' : 'available_cash'),
+              monthly_budget: Number(item.monthly_budget ?? (item.strategy_type === 'ETF' ? 450 : 500)),
+              allow_selling: item.allow_selling || (item.strategy_type === 'ETF' ? 'buy_only' : 'full_strategy'),
+              activated_at: item.activated_at
+            };
+          })
         );
         setNewStratPriority(activeList.length + 1);
+        if (activeList.length > 0) {
+          setSelectedTableGoalEntryId(prev => (
+            prev && activeList.some(a => Number(a.active_entry_id || a.entry_id) === Number(prev))
+              ? prev
+              : (activeList[0].active_entry_id || activeList[0].entry_id)
+          ));
+        }
       }
       if (listRes.data) {
         setAllStrategiesList(listRes.data);
-        if (listRes.data.length > 0) {
-          setNewStratId(listRes.data[0].strategy_id);
-        }
       }
       if (etfRes?.data?.etfMode === 'PENSION_SINGLE_ETF' && etfRes.data.pensionSummary) {
         const ps = etfRes.data.pensionSummary;
@@ -125,6 +155,9 @@ const StrategyStudioPage = () => {
           }
         }
         setPensionIncludedIds(Array.isArray(ps.includedStockIds) ? ps.includedStockIds : []);
+        if (Array.isArray(ps.allUserHoldings)) {
+          setAvailableHoldingsForGoal(ps.allUserHoldings);
+        }
       } else {
         setPensionData(null);
       }
@@ -172,6 +205,7 @@ const StrategyStudioPage = () => {
     if (mode === 'pct_total_portfolio') return `${val > 0 ? val : 50}% van Totale Portefeuillewaarde`;
     if (mode === 'pct_available_cash') return `${val > 0 ? val : 100}% van Beschikbare Vrije Cash`;
     if (mode === 'cash_plus_rotation') return 'Beschikbaar vrij geld + Rotatie';
+    if (mode === 'internal_cash_only') return 'Alleen interne cash / rotatie (geen nieuw geld)';
     return '100% van Beschikbaar vrij geld';
   };
 
@@ -187,37 +221,51 @@ const StrategyStudioPage = () => {
   };
 
   const requestSaveActiveStrategy = (draftItem) => {
-    const chosenStrat = allStrategiesList.find(s => Number(s.strategy_id) === Number(draftItem.strategy_id));
-    const stratName = chosenStrat ? chosenStrat.name : draftItem.name;
+    const hasStrat = Boolean(draftItem.strategy_id);
+    const chosenStrat = hasStrat ? allStrategiesList.find(s => Number(s.strategy_id) === Number(draftItem.strategy_id)) : null;
+    const stratLabel = chosenStrat ? chosenStrat.name : 'Geen strategie gekoppeld (geen meldingen)';
+    const goalLabel = (draftItem.goal_name || draftItem.name || 'Doel').trim();
+
     setConfirmModal({
       isOpen: true,
-      title: 'Bevestig aanpassing van actieve strategie',
-      description: `Weet je zeker dat je jouw actieve strategie op Prioriteit #${draftItem.priority_order} wilt aanpassen?`,
+      title: `Doel "${goalLabel}" opslaan`,
+      description: `Weet je zeker dat je de instellingen voor doel "${goalLabel}" (Prioriteit #${draftItem.priority_order}) wilt opslaan?`,
       details: [
-        `Strategie: ${stratName} (${(chosenStrat?.strategy_type || draftItem.strategy_type) === 'ETF' ? 'ETF DCA' : 'Losse Aandelen'})`,
-        `Prioriteit: #${draftItem.priority_order}`,
+        `Doelnaam: ${goalLabel}`,
+        `Status: ${draftItem.is_paused ? '⏸️ Gepauzeerd (nog niet actueel)' : '✅ Actief'}`,
+        `Gekoppelde Strategie: ${stratLabel}`,
         `Inlegmethode: ${formatFundingLabel(draftItem.funding_mode, draftItem.monthly_budget)}`,
-        `Verkoopregel: ${formatSellingLabel(draftItem.allow_selling)}`,
-        `Meldingen van eventuele vorige strategieën blijven altijd bewaard.`
+        hasStrat && !draftItem.is_paused
+          ? `Meldingen: 🔔 Actief via "${stratLabel}"`
+          : `Meldingen: 🔕 Uit (geen strategie gekoppeld of doel gepauzeerd)`
       ],
-      confirmLabel: 'Ja, wijziging opslaan',
+      confirmLabel: 'Ja, doel opslaan',
       variant: 'indigo',
       onConfirm: async () => {
         setSavingConfigType(`save-${draftItem.entry_id || draftItem.priority_order}`);
         try {
           const res = await http.post('/strategies/my-active', {
-            entry_id: draftItem.entry_id,
-            strategy_id: Number(draftItem.strategy_id),
+            active_entry_id: draftItem.entry_id,
+            strategy_id: hasStrat ? Number(draftItem.strategy_id) : null,
             priority_order: Number(draftItem.priority_order),
             funding_mode: draftItem.funding_mode,
             monthly_budget: Number(draftItem.monthly_budget || 0),
-            allow_selling: draftItem.allow_selling
+            allow_selling: draftItem.allow_selling,
+            custom_config: {
+              goalName: goalLabel,
+              goalMode: draftItem.goal_mode || 'target_amount',
+              targetAmount: draftItem.target_amount !== '' ? Number(draftItem.target_amount) : null,
+              yearsToGoal: draftItem.years_to_goal !== '' ? Number(draftItem.years_to_goal) : null,
+              investTiming: draftItem.invest_timing || null,
+              includedStockIds: Array.isArray(draftItem.included_stock_ids) ? draftItem.included_stock_ids : [],
+              isPaused: Boolean(draftItem.is_paused)
+            }
           });
-          toast.success(res.data?.message || 'Actieve strategie bijgewerkt!');
+          toast.success(res.data?.message || `Doel "${goalLabel}" bijgewerkt!`);
           setConfirmModal(prev => ({ ...prev, isOpen: false }));
           await fetchMyStrategyConfig();
         } catch (err) {
-          toast.error(err.response?.data?.message || 'Kon strategie niet aanpassen.');
+          toast.error(err.response?.data?.message || 'Kon doel niet aanpassen.');
         } finally {
           setSavingConfigType('');
         }
@@ -285,42 +333,56 @@ const StrategyStudioPage = () => {
   };
 
   const requestAddActiveStrategy = () => {
-    const chosenStrat = allStrategiesList.find(s => Number(s.strategy_id) === Number(newStratId));
-    if (!chosenStrat) {
-      toast.error('Selecteer eerst een strategie.');
+    const cleanGoalName = newGoalName.trim();
+    if (!cleanGoalName) {
+      toast.error('Geef eerst een naam aan dit doel (bv. Pensioen, Toekomstige kinderen, Plezier).');
       return;
     }
-    const alreadyActive = activeStrategiesDraft.some(s => Number(s.strategy_id) === Number(newStratId));
+    const hasStrat = Boolean(newStratId);
+    const chosenStrat = hasStrat ? allStrategiesList.find(s => Number(s.strategy_id) === Number(newStratId)) : null;
+
     setConfirmModal({
       isOpen: true,
-      title: alreadyActive ? 'Bestaande actieve strategie bijwerken?' : 'Nieuwe actieve strategie toevoegen?',
-      description: alreadyActive
-        ? `"${chosenStrat.name}" staat al in je actieve lijst. Wil je haar instellingen en prioriteit (#${newStratPriority}) bijwerken?`
-        : `Wil je "${chosenStrat.name}" toevoegen aan jouw actieve strategieën op Prioriteit #${newStratPriority}?`,
+      title: `Nieuw doel "${cleanGoalName}" aanmaken?`,
+      description: `Wil je het doel "${cleanGoalName}" toevoegen op Prioriteit #${newStratPriority}?`,
       details: [
-        `Type: ${(chosenStrat.strategy_type || 'STOCKS') === 'ETF' ? 'ETF DCA Strategie' : 'Losse Aandelen Strategie'}`,
-        `Prioriteit: #${newStratPriority}`,
-        `Inlegmethode: ${formatFundingLabel(newStratFundingMode, newStratMonthlyBudget)}`,
-        `Verkoopregel: ${formatSellingLabel(newStratAllowSelling)}`
+        `Doel: ${cleanGoalName} (${newGoalPaused ? 'Gepauzeerd / nog niet actueel' : 'Actief'})`,
+        `Inleg: ${formatFundingLabel(newStratFundingMode, newStratMonthlyBudget)}`,
+        newGoalMode === 'target_amount' && Number(newGoalTargetAmount) > 0
+          ? `Optioneel eindbedrag: €${Number(newGoalTargetAmount).toLocaleString('nl-BE')}`
+          : 'Geen eindbedrag ingesteld',
+        `Gekoppelde strategie: ${chosenStrat ? `${chosenStrat.name} (🔔 stuurt meldingen)` : 'Geen strategie gekoppeld (🔕 nog geen meldingen)'}`
       ],
-      confirmLabel: alreadyActive ? 'Ja, bijwerken' : 'Ja, strategie activeren',
+      confirmLabel: 'Ja, doel aanmaken',
       variant: 'indigo',
       onConfirm: async () => {
         setSavingConfigType('add-new');
         try {
           const res = await http.post('/strategies/my-active', {
-            strategy_id: Number(newStratId),
+            create_new: true,
+            strategy_id: hasStrat ? Number(newStratId) : null,
             priority_order: Number(newStratPriority),
             funding_mode: newStratFundingMode,
             monthly_budget: Number(newStratMonthlyBudget || 0),
-            allow_selling: newStratAllowSelling
+            allow_selling: newStratAllowSelling,
+            custom_config: {
+              goalName: cleanGoalName,
+              goalMode: newGoalMode,
+              targetAmount: newGoalMode === 'target_amount' && Number(newGoalTargetAmount) > 0 ? Number(newGoalTargetAmount) : null,
+              yearsToGoal: newGoalMode === 'target_amount' && Number(newGoalYears) > 0 ? Number(newGoalYears) : null,
+              includedStockIds: newGoalIncludedIds,
+              isPaused: Boolean(newGoalPaused)
+            }
           });
-          toast.success(res.data?.message || 'Strategie geactiveerd!');
+          toast.success(res.data?.message || `Doel "${cleanGoalName}" aangemaakt!`);
           setConfirmModal(prev => ({ ...prev, isOpen: false }));
           setShowAddStrategyForm(false);
+          setNewGoalName('');
+          setNewGoalIncludedIds([]);
+          setNewStratId('');
           await fetchMyStrategyConfig();
         } catch (err) {
-          toast.error(err.response?.data?.message || 'Kon strategie niet toevoegen.');
+          toast.error(err.response?.data?.message || 'Kon doel niet aanmaken.');
         } finally {
           setSavingConfigType('');
         }
@@ -463,60 +525,66 @@ const StrategyStudioPage = () => {
               <button
                 onClick={() => {
                   setNewStratPriority(activeStrategiesDraft.length + 1);
+                  setNewStratId('');
+                  setNewGoalIncludedIds([]);
                   setShowAddStrategyForm(prev => !prev);
                 }}
                 className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-extrabold shadow-xs flex items-center gap-1.5 transition-all self-start sm:self-center shrink-0"
               >
                 <i className="ph-bold ph-plus-circle text-sm"></i>
-                <span>Extra Strategie Activeren</span>
+                <span>+ Nieuw Doel Aanmaken</span>
               </button>
             </div>
 
             {showAddStrategyForm && (
-              <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-4 animate-fade-in">
+              <div className="p-4 sm:p-5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-4 animate-fade-in">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs sm:text-sm font-black text-purple-950 flex items-center gap-2">
-                    <i className="ph-fill ph-plus-circle text-purple-600 text-base"></i>
-                    <span>Extra Strategie Activeren</span>
-                  </h3>
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-black text-purple-950 flex items-center gap-2">
+                      <i className="ph-fill ph-target text-purple-600 text-base"></i>
+                      <span>Stap 1: Doel Aanmaken &amp; Instellen</span>
+                    </h3>
+                    <p className="text-[11px] text-purple-800 mt-0.5">
+                      Bepaal eerst wat je wilt bereiken en hoeveel er belegd wordt. Daarna kun je optioneel een strategie koppelen (alleen doelen mét een actieve strategie sturen meldingen).
+                    </p>
+                  </div>
                   <button
                     onClick={() => setShowAddStrategyForm(false)}
-                    className="text-xs font-bold text-gray-500 hover:text-gray-800"
+                    className="text-xs font-bold text-gray-500 hover:text-gray-800 shrink-0"
                   >
                     Sluiten ✕
                   </button>
                 </div>
 
+                {/* Stap 1: Doel-instellingen */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                  <div className="sm:col-span-2">
-                    <label className="block font-bold text-gray-700 mb-1">Strategie:</label>
-                    <select
-                      value={newStratId}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setNewStratId(val);
-                        const found = allStrategiesList.find(s => Number(s.strategy_id) === val);
-                        if (found?.strategy_type === 'ETF') {
-                          setNewStratFundingMode('monthly_amount');
-                          setNewStratMonthlyBudget(450);
-                          setNewStratAllowSelling('buy_only');
-                        } else {
-                          setNewStratFundingMode('available_cash');
-                          setNewStratMonthlyBudget(500);
-                          setNewStratAllowSelling('full_strategy');
-                        }
-                      }}
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Naam van het Doel *</label>
+                    <input
+                      type="text"
+                      value={newGoalName}
+                      onChange={(e) => setNewGoalName(e.target.value)}
+                      placeholder="bv. Pensioen, Vroeger stoppen, Kinderen, Plezier"
                       className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-bold text-gray-900 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Type Doel:</label>
+                    <select
+                      value={newGoalMode}
+                      onChange={(e) => {
+                        const mode = e.target.value;
+                        setNewGoalMode(mode);
+                        if (mode === 'remainder') setNewStratFundingMode('available_cash');
+                        else if (mode === 'fixed_monthly' || mode === 'target_amount') setNewStratFundingMode('monthly_amount');
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-semibold text-gray-800 outline-none"
                     >
-                      {allStrategiesList.map(s => {
-                        const sType = (s.strategy_type || 'STOCKS').toUpperCase();
-                        const typeLabel = sType === 'ETF' ? '📈 ETF' : sType === 'CRYPTO' ? '🪙 Crypto' : '💎 Aandelen';
-                        return (
-                          <option key={s.strategy_id} value={s.strategy_id}>
-                            [{typeLabel}] {s.name}
-                          </option>
-                        );
-                      })}
+                      <option value="target_amount">🎯 Opbouwen tot eindbedrag</option>
+                      <option value="dip_buying">📉 Extra aankopen bij elke dip</option>
+                      <option value="fixed_monthly">📅 Vast maandbedrag (zonder eindbedrag)</option>
+                      <option value="remainder">✨ Resterend bedrag / Plezier</option>
                     </select>
                   </div>
 
@@ -536,7 +604,50 @@ const StrategyStudioPage = () => {
                   </div>
 
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Inlegmethode (Kapitaal):</label>
+                    <label className="block font-bold text-gray-700 mb-1">Status van dit Doel:</label>
+                    <select
+                      value={newGoalPaused ? 'paused' : 'active'}
+                      onChange={(e) => setNewGoalPaused(e.target.value === 'paused')}
+                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-semibold text-gray-800 outline-none"
+                    >
+                      <option value="active">✅ Actief</option>
+                      <option value="paused">⏸️ Gepauzeerd (nog niet actueel)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {newGoalMode === 'target_amount' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs p-3 rounded-xl bg-white/80 border border-purple-200">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Optioneel Eindbedrag (€):</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1000"
+                        value={newGoalTargetAmount}
+                        onChange={(e) => setNewGoalTargetAmount(e.target.value)}
+                        placeholder="bv. 500000"
+                        className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Optionele Looptijd (jaren):</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="60"
+                        value={newGoalYears}
+                        onChange={(e) => setNewGoalYears(e.target.value)}
+                        placeholder="bv. 35"
+                        className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs items-end">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Inlegmethode (Hoeveel beleggen):</label>
                     <select
                       value={newStratFundingMode}
                       onChange={(e) => {
@@ -547,28 +658,27 @@ const StrategyStudioPage = () => {
                         } else if (mode === 'pct_available_cash') {
                           setNewStratMonthlyBudget(100);
                         } else if (mode === 'monthly_amount') {
-                          setNewStratMonthlyBudget(450);
+                          setNewStratMonthlyBudget(200);
                         }
                       }}
                       className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-semibold text-gray-800 outline-none"
                     >
                       <option value="monthly_amount">📅 Vast bedrag (€ / maand)</option>
-                      <option value="pct_total_portfolio">📊 % van Totale Portefeuillewaarde (Alles samen)</option>
+                      <option value="available_cash">💵 Resterende vrije cash (100%)</option>
                       <option value="pct_available_cash">💰 % van Beschikbare Vrije Cash</option>
-                      <option value="available_cash">💵 100% van Beschikbaar vrij geld</option>
+                      <option value="pct_total_portfolio">📊 % van Totale Portefeuillewaarde</option>
                       <option value="cash_plus_rotation">🔄 Vrij geld + Actieve Rotatie</option>
+                      <option value="internal_cash_only">🔒 Alleen interne cash / verkoop (geen nieuw geld)</option>
                     </select>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
                   {['monthly_amount', 'pct_total_portfolio', 'pct_available_cash'].includes(newStratFundingMode) && (
                     <div>
                       <label className="block font-bold text-gray-700 mb-1">
                         {newStratFundingMode === 'monthly_amount'
                           ? 'Maandbedrag (€/mnd):'
                           : newStratFundingMode === 'pct_total_portfolio'
-                          ? `Percentage van Totale Waarde (nog ${Math.max(0, 100 - totalAllocatedPortfolioPct)}% vrij):`
+                          ? `Percentage van Totale Waarde:`
                           : 'Percentage van Vrije Cash (%):'}
                       </label>
                       <input
@@ -582,17 +692,74 @@ const StrategyStudioPage = () => {
                       />
                     </div>
                   )}
+                </div>
 
-                  <div className={['monthly_amount', 'pct_total_portfolio', 'pct_available_cash'].includes(newStratFundingMode) ? '' : 'sm:col-span-2'}>
-                    <label className="block font-bold text-gray-700 mb-1">Verkoopregels:</label>
+                {/* Bestaande aandelen/ETF's aanduiden die al meetellen voor dit doel */}
+                {availableHoldingsForGoal.length > 0 && (
+                  <div className="p-3 rounded-xl bg-white/80 border border-purple-200 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-gray-800">
+                        Welke bestaande aandelen/ETF&apos;s tellen al mee voor dit doel? (optioneel)
+                      </span>
+                      <span className="text-[11px] font-bold text-purple-700">
+                        {newGoalIncludedIds.length} aangeduid
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {availableHoldingsForGoal.map(h => {
+                        const checked = newGoalIncludedIds.includes(Number(h.stockId));
+                        return (
+                          <button
+                            key={h.stockId}
+                            type="button"
+                            onClick={() => {
+                              const sid = Number(h.stockId);
+                              setNewGoalIncludedIds(prev =>
+                                prev.includes(sid) ? prev.filter(id => id !== sid) : [...prev, sid]
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all ${
+                              checked
+                                ? 'bg-purple-600 text-white border-purple-600'
+                                : 'bg-white text-gray-700 border-gray-300 hover:border-purple-400'
+                            }`}
+                          >
+                            {checked ? '✓ ' : ''}{h.ticker} (€{Math.round(Number(h.currentValueEur || 0)).toLocaleString('nl-BE')})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Stap 2: Optioneel een Strategie koppelen (los van het doel) */}
+                <div className="pt-3 border-t border-purple-200/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-purple-950 mb-1">
+                      Stap 2 (Optioneel): Koppel een Strategie aan dit Doel — stuurt meldingen
+                    </label>
                     <select
-                      value={newStratAllowSelling}
-                      onChange={(e) => setNewStratAllowSelling(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-semibold text-gray-800 outline-none"
+                      value={newStratId}
+                      onChange={(e) => {
+                        const rawVal = e.target.value;
+                        setNewStratId(rawVal);
+                        if (rawVal) {
+                          const found = allStrategiesList.find(s => Number(s.strategy_id) === Number(rawVal));
+                          setNewStratAllowSelling(found?.strategy_type === 'ETF' ? 'buy_only' : 'full_strategy');
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-bold text-gray-900 outline-none"
                     >
-                      <option value="full_strategy">✅ Volledige verkoop- &amp; snoeiregels</option>
-                      <option value="score_drop_only">🛡️ Enkel verkopen bij Score &lt; 5</option>
-                      <option value="buy_only">🔒 Nooit verkopen (100% Buy &amp; Hold)</option>
+                      <option value="">🔕 Nog geen strategie koppelen (alleen doel aanmaken, geen meldingen)</option>
+                      {allStrategiesList.map(s => {
+                        const sType = (s.strategy_type || 'STOCKS').toUpperCase();
+                        const typeLabel = sType === 'ETF' ? '📈 ETF' : sType === 'CRYPTO' ? '🪙 Crypto' : '💎 Aandelen';
+                        return (
+                          <option key={s.strategy_id} value={s.strategy_id}>
+                            [{typeLabel}] {s.name}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
@@ -602,7 +769,7 @@ const StrategyStudioPage = () => {
                     className="py-2.5 px-4 bg-purple-700 hover:bg-purple-800 text-white font-extrabold rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     <i className="ph-bold ph-check-circle"></i>
-                    <span>Strategie Activeren</span>
+                    <span>Doel Opslaan</span>
                   </button>
                 </div>
               </div>
@@ -632,93 +799,295 @@ const StrategyStudioPage = () => {
 
             {activeStrategiesDraft.length === 0 ? (
               <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-2">
-                <p className="text-sm font-black text-amber-950">Geen actieve strategieën gekoppeld.</p>
+                <p className="text-sm font-black text-amber-950">Nog geen doelen aangemaakt.</p>
                 <p className="text-xs text-amber-800">
-                  Klik op <strong>"Extra Strategie Activeren"</strong> of activeer een strategie vanuit de Strategie Ontwerper.
+                  Klik op <strong>"+ Nieuw Doel Aanmaken"</strong> om je eerste beleggingsdoel aan te maken.
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {activeStrategiesDraft.map((item, idx) => {
-                  const isEtf = item.strategy_type === 'ETF';
-                  return (
-                    <div
-                      key={item.entry_id || `draft-${idx}`}
-                      className={`p-4 rounded-2xl border space-y-3 transition-all ${
-                        isEtf ? 'bg-emerald-50/30 border-emerald-200' : 'bg-indigo-50/30 border-indigo-200'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/5 pb-2.5">
-                        <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-0.5 rounded-lg font-black text-xs ${
-                            item.priority_order === 1 ? 'bg-amber-400 text-amber-950' : 'bg-slate-800 text-white'
-                          }`}>
-                            #{item.priority_order}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded-md text-[11px] font-black border ${
-                            isEtf ? 'bg-emerald-100 text-emerald-900 border-emerald-300' : 'bg-indigo-100 text-indigo-900 border-indigo-300'
-                          }`}>
-                            {isEtf ? '📈 ETF DCA' : '💎 Aandelen'}
-                          </span>
-                          <span className="font-black text-xs sm:text-sm text-gray-900 truncate max-w-[180px]">
-                            {item.name}
-                          </span>
-                        </div>
+              <div className="space-y-5">
+                {/* OVERZICHTELIJKE DOELEN TABEL (klik op een rij om in te stellen) */}
+                <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-gray-200 text-[11px] font-black uppercase text-gray-500">
+                      <tr>
+                        <th className="px-3 py-2.5">Prio</th>
+                        <th className="px-3 py-2.5">Doel</th>
+                        <th className="px-3 py-2.5">Wanneer belegd</th>
+                        <th className="px-3 py-2.5">Eindbedrag</th>
+                        <th className="px-3 py-2.5">Koopstrategie / Bedrag</th>
+                        <th className="px-3 py-2.5">Waterval (Cumulatief)</th>
+                        <th className="px-3 py-2.5">Gekoppelde Strategie</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Acties</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {(() => {
+                        let runningCumulative = 0;
+                        const totalPool = Number(investableCashPool || 0);
 
-                        <div className="flex items-center gap-1">
-                          {activeStrategiesDraft.length > 1 && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => requestChangePriority(item, item.priority_order - 1)}
-                                className="px-2 py-1 rounded-lg bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 text-[11px] font-extrabold disabled:opacity-35"
-                              >
-                                ▲
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === activeStrategiesDraft.length - 1}
-                                onClick={() => requestChangePriority(item, item.priority_order + 1)}
-                                className="px-2 py-1 rounded-lg bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 text-[11px] font-extrabold disabled:opacity-35"
-                              >
-                                ▼
-                              </button>
-                            </>
-                          )}
-                          {isAdmin && (
-                            <button
-                              type="button"
+                        return activeStrategiesDraft.map((item, idx) => {
+                          const isSelected = Number(item.entry_id) === Number(selectedTableGoalEntryId);
+                          const remainingBefore = Math.max(0, totalPool - runningCumulative);
+
+                          // Zoek eventueel berekend maandelijks bedrag uit pensionData.goals (bv. €85,81/mnd)
+                          const matchedPensionGoal = pensionData?.goals?.find(g => Number(g.activeEntryId) === Number(item.entry_id));
+                          const effectiveMonthlyAmt = matchedPensionGoal
+                            ? Number(matchedPensionGoal.requiredMonthlyContribution ?? item.monthly_budget ?? 0)
+                            : Number(item.monthly_budget || 0);
+
+                          // 1. Wanneer belegd
+                          let whenInvestedLabel = 'Op signaal van strategie';
+                          if (item.is_paused) {
+                            whenInvestedLabel = 'Gepauzeerd';
+                          } else if (item.invest_timing === 'monthly') {
+                            whenInvestedLabel = matchedPensionGoal ? 'Elke maand (order vanaf €200)' : 'Elke maand';
+                          } else if (item.invest_timing === 'strategy_signal') {
+                            whenInvestedLabel = 'Op signaal van strategie';
+                          } else if (item.invest_timing === 'dip') {
+                            whenInvestedLabel = 'Bij elke dip (signaal)';
+                          } else if (item.invest_timing === 'internal_only') {
+                            whenInvestedLabel = 'Enkel bij verkoop / interne cash';
+                          } else if (!item.strategy_id) {
+                            whenInvestedLabel = item.funding_mode === 'monthly_amount' ? 'Elke maand (spaarpot)' : 'Nog geen strategie';
+                          } else if (item.funding_mode === 'monthly_amount') {
+                            whenInvestedLabel = matchedPensionGoal ? 'Elke maand (order vanaf €200)' : 'Elke maand';
+                          } else if (item.goal_mode === 'dip_buying') {
+                            whenInvestedLabel = 'Bij elke dip (signaal)';
+                          } else if (item.funding_mode === 'internal_cash_only') {
+                            whenInvestedLabel = 'Enkel bij verkoop / interne cash';
+                          }
+
+                          // 2. Eindbedrag
+                          const targetAmtNum = Number(matchedPensionGoal?.targetAmount || item.target_amount || 0);
+                          const yearsNum = Number(matchedPensionGoal?.yearsToPension || item.years_to_goal || 0);
+                          const endAmountLabel = item.goal_mode === 'target_amount' && targetAmtNum > 0
+                            ? `€ ${targetAmtNum.toLocaleString('nl-BE')}${yearsNum > 0 ? ` (${yearsNum}j)` : ''}`
+                            : 'Geen eindbedrag';
+
+                          // 3. Koopstrategie / Bedrag
+                          let buyStratLabel = '';
+                          let allocatedNow = 0;
+                          if (item.is_paused) {
+                            buyStratLabel = 'Gepauzeerd (€ 0)';
+                            allocatedNow = 0;
+                          } else if (item.funding_mode === 'internal_cash_only') {
+                            buyStratLabel = 'Alleen interne cash (geen nieuw geld)';
+                            allocatedNow = 0;
+                          } else if (item.funding_mode === 'monthly_amount') {
+                            buyStratLabel = `Vast € ${effectiveMonthlyAmt.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / mnd`;
+                            allocatedNow = Math.min(remainingBefore, effectiveMonthlyAmt);
+                          } else if (item.funding_mode === 'pct_available_cash') {
+                            const pct = Number(item.monthly_budget || 100);
+                            buyStratLabel = `Bepaald door strategie (${pct}% vrije cash)`;
+                            allocatedNow = remainingBefore * (pct / 100);
+                          } else if (item.funding_mode === 'pct_total_portfolio') {
+                            const pct = Number(item.monthly_budget || 50);
+                            buyStratLabel = `${pct}% van Totale Portefeuille`;
+                            allocatedNow = remainingBefore * (pct / 100);
+                          } else if (item.funding_mode === 'cash_plus_rotation') {
+                            buyStratLabel = 'Strategie + Rotatie (100% restcash)';
+                            allocatedNow = remainingBefore;
+                          } else {
+                            buyStratLabel = 'Bepaald door strategie (100% vrije cash)';
+                            allocatedNow = remainingBefore;
+                          }
+
+                          runningCumulative = Math.min(totalPool, runningCumulative + allocatedNow);
+                          const remainingAfter = Math.max(0, totalPool - runningCumulative);
+
+                          return (
+                            <tr
+                              key={item.entry_id || `draft-${idx}`}
                               onClick={() => {
-                                const found = allStrategiesList.find(s => Number(s.strategy_id) === Number(item.strategy_id));
-                                if (found) {
-                                  setStrategyToEdit(found);
-                                  setActiveTab('builder');
+                                setSelectedTableGoalEntryId(item.entry_id);
+                                if (pensionData?.goals) {
+                                  const pg = pensionData.goals.find(g => Number(g.activeEntryId) === Number(item.entry_id));
+                                  if (pg) {
+                                    setCreatingNewGoal(false);
+                                    setSelectedGoalEntryId(pg.activeEntryId);
+                                    setPensionGoalName(pg.goalName || item.goal_name || 'Pensioen');
+                                    setPensionTargetAmount(String(pg.targetAmount || 500000));
+                                    setPensionYears(String(pg.yearsToPension || 35));
+                                    setPensionCustomReturn(String(pg.expectedReturnPct ?? 8));
+                                    setPensionInitialCapital(String(pg.initialCapital || 0));
+                                    if (pg.startDate) setPensionStartDate(pg.startDate);
+                                  }
                                 }
                               }}
-                              className="px-2 py-1 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-extrabold"
+                              className={`cursor-pointer transition-colors ${
+                                isSelected ? 'bg-purple-50/80' : 'hover:bg-slate-50'
+                              }`}
                             >
-                              Bekijk parameters
-                            </button>
-                          )}
+                              <td className="px-3 py-3">
+                                <span className={`px-2 py-0.5 rounded-md font-black text-[11px] ${
+                                  item.priority_order === 1 ? 'bg-amber-400 text-amber-950' : 'bg-slate-800 text-white'
+                                }`}>
+                                  #{item.priority_order}
+                                </span>
+                              </td>
+                              <td className="px-3 py-3 font-black text-gray-900">
+                                <div className="flex items-center gap-1.5">
+                                  {isSelected && <span className="w-2 h-2 rounded-full bg-purple-600 shrink-0"></span>}
+                                  <span>{item.goal_name || item.name}</span>
+                                </div>
+                              </td>
+                              <td className="px-3 py-3 text-gray-700 font-semibold">{whenInvestedLabel}</td>
+                              <td className="px-3 py-3 font-bold text-gray-800">{endAmountLabel}</td>
+                              <td className="px-3 py-3 font-semibold text-gray-800">{buyStratLabel}</td>
+                              <td className="px-3 py-3">
+                                <div className="flex flex-col">
+                                  <span className="font-black text-gray-900">
+                                    Cumul: € {runningCumulative.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </span>
+                                  <span className={`text-[10px] font-bold ${
+                                    item.funding_mode === 'internal_cash_only'
+                                      ? 'text-indigo-700'
+                                      : remainingAfter > 0
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
+                                  }`}>
+                                    {item.funding_mode === 'internal_cash_only'
+                                      ? 'Geen nieuw cash nodig'
+                                      : `Nog over: € ${remainingAfter.toLocaleString('nl-BE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="px-3 py-3">
+                                {item.strategy_id ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
+                                    🔔 {allStrategiesList.find(s => Number(s.strategy_id) === Number(item.strategy_id))?.name || item.base_strategy_name || 'Strategie gekoppeld'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[11px]">
+                                    🔕 Geen strategie
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-3">
+                                {item.is_paused ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-gray-200 text-gray-700 font-bold text-[11px]">⏸️ Gepauzeerd</span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[11px]">✅ Actief</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-1">
+                                  {activeStrategiesDraft.length > 1 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => requestChangePriority(item, item.priority_order - 1)}
+                                        className="px-1.5 py-1 rounded bg-white hover:bg-gray-100 border border-gray-300 text-[10px] font-black disabled:opacity-35"
+                                      >▲</button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === activeStrategiesDraft.length - 1}
+                                        onClick={() => requestChangePriority(item, item.priority_order + 1)}
+                                        className="px-1.5 py-1 rounded bg-white hover:bg-gray-100 border border-gray-300 text-[10px] font-black disabled:opacity-35"
+                                      >▼</button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => requestRemoveActiveStrategy(item)}
+                                    className="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold"
+                                    title="Doel verwijderen"
+                                  >
+                                    <i className="ph-bold ph-trash"></i>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* DETAILPANEEL VAN HET AANGEKLIKTE DOEL */}
+                {(() => {
+                  const selectedIdx = activeStrategiesDraft.findIndex(a => Number(a.entry_id) === Number(selectedTableGoalEntryId));
+                  const item = selectedIdx >= 0 ? activeStrategiesDraft[selectedIdx] : activeStrategiesDraft[0];
+                  const idx = selectedIdx >= 0 ? selectedIdx : 0;
+                  if (!item) return null;
+                  const isEtf = item.strategy_type === 'ETF';
+
+                  return (
+                    <div className="p-4 sm:p-5 rounded-2xl border-2 border-purple-200 bg-purple-50/30 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-200/70 pb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-purple-600 text-white font-black text-xs">
+                            Doel #{item.priority_order}
+                          </span>
+                          <h3 className="text-sm sm:text-base font-black text-gray-900">
+                            {item.goal_name || item.name} — Instellingen &amp; Strategie
+                          </h3>
+                        </div>
+                        {isAdmin && item.strategy_id && (
                           <button
                             type="button"
-                            onClick={() => requestRemoveActiveStrategy(item)}
-                            className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-extrabold"
+                            onClick={() => {
+                              const found = allStrategiesList.find(s => Number(s.strategy_id) === Number(item.strategy_id));
+                              if (found) {
+                                setStrategyToEdit(found);
+                                setActiveTab('builder');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-xs font-extrabold"
                           >
-                            <i className="ph-bold ph-trash"></i>
+                            Bekijk strategie-parameters →
                           </button>
-                        </div>
+                        )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                         <div>
-                          <label className="block font-bold text-gray-600 mb-1 text-[11px]">Strategie:</label>
+                          <label className="block font-bold text-gray-600 mb-1 text-[11px]">Naam van het Doel:</label>
+                          <input
+                            type="text"
+                            value={item.goal_name || ''}
+                            onChange={(e) => updateDraftField(idx, 'goal_name', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-gray-600 mb-1 text-[11px]">Type Doel &amp; Status:</label>
+                          <div className="flex gap-1.5">
+                            <select
+                              value={item.goal_mode || 'target_amount'}
+                              onChange={(e) => updateDraftField(idx, 'goal_mode', e.target.value)}
+                              className="flex-1 px-2.5 py-2 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
+                            >
+                              <option value="target_amount">🎯 Eindbedrag</option>
+                              <option value="dip_buying">📉 Dip-aankoop</option>
+                              <option value="fixed_monthly">📅 Vast maandbedrag</option>
+                              <option value="remainder">✨ Resterend / Plezier</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => updateDraftField(idx, 'is_paused', !item.is_paused)}
+                              className={`px-3 py-2 rounded-xl font-bold border text-[11px] shrink-0 ${
+                                item.is_paused ? 'bg-gray-200 text-gray-700 border-gray-300' : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {item.is_paused ? '⏸️ Pauze' : '✅ Actief'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-gray-600 mb-1 text-[11px]">Gekoppelde Strategie (stuurt meldingen):</label>
                           <select
-                            value={item.strategy_id}
-                            onChange={(e) => updateDraftField(idx, 'strategy_id', Number(e.target.value))}
-                            className="w-full px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                            value={item.strategy_id || ''}
+                            onChange={(e) => updateDraftField(idx, 'strategy_id', e.target.value ? Number(e.target.value) : '')}
+                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
                           >
+                            <option value="">🔕 Geen strategie (geen meldingen)</option>
                             {allStrategiesList.map(s => (
                               <option key={s.strategy_id} value={s.strategy_id}>
                                 [{(s.strategy_type || 'STOCKS') === 'ETF' ? '📈 ETF' : '💎 Aandelen'}] {s.name}
@@ -740,13 +1109,14 @@ const StrategyStudioPage = () => {
                                 updateDraftField(idx, 'monthly_budget', 100);
                               }
                             }}
-                            className="w-full px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
+                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
                           >
                             <option value="monthly_amount">📅 Vast bedrag (€ / maand)</option>
                             <option value="pct_total_portfolio">📊 % van Totale Portefeuillewaarde</option>
                             <option value="pct_available_cash">💰 % van Beschikbare Vrije Cash</option>
                             <option value="available_cash">💵 100% van Beschikbaar vrij geld</option>
                             <option value="cash_plus_rotation">🔄 Vrij geld + Actieve Rotatie</option>
+                            <option value="internal_cash_only">🔒 Alleen interne cash / verkoop (geen nieuw geld)</option>
                           </select>
                         </div>
 
@@ -766,44 +1136,129 @@ const StrategyStudioPage = () => {
                               step={item.funding_mode === 'monthly_amount' ? '25' : '5'}
                               value={item.monthly_budget}
                               onChange={(e) => updateDraftField(idx, 'monthly_budget', e.target.value)}
-                              className="w-full px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                              className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
                             />
                           </div>
                         )}
 
-                        <div className={['monthly_amount', 'pct_total_portfolio', 'pct_available_cash'].includes(item.funding_mode) ? '' : 'sm:col-span-2'}>
+                        <div>
                           <label className="block font-bold text-gray-600 mb-1 text-[11px]">Verkoopregels:</label>
                           <select
                             value={item.allow_selling}
                             onChange={(e) => updateDraftField(idx, 'allow_selling', e.target.value)}
-                            className="w-full px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
+                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
                           >
                             <option value="full_strategy">✅ Volledige verkoop- &amp; snoeiregels</option>
                             <option value="score_drop_only">🛡️ Enkel verkopen bij Score &lt; 5</option>
                             <option value="buy_only">🔒 Nooit verkopen (100% Buy &amp; Hold)</option>
                           </select>
                         </div>
+
+                        <div>
+                          <label className="block font-bold text-gray-600 mb-1 text-[11px]">Wanneer belegd:</label>
+                          <select
+                            value={item.invest_timing || ''}
+                            onChange={(e) => updateDraftField(idx, 'invest_timing', e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-semibold text-gray-800 outline-none"
+                          >
+                            <option value="">Automatisch (o.b.v. strategie/inleg)</option>
+                            <option value="monthly">📅 Elke maand</option>
+                            <option value="strategy_signal">🔔 Op signaal van strategie</option>
+                            <option value="dip">📉 Bij elke dip (signaal)</option>
+                            <option value="internal_only">🔒 Enkel bij verkoop / interne cash</option>
+                          </select>
+                        </div>
+
+                        {item.goal_mode === 'target_amount' && (
+                          <>
+                            <div>
+                              <label className="block font-bold text-gray-600 mb-1 text-[11px]">Eindbedrag Doel (€):</label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                value={item.target_amount ?? ''}
+                                onChange={(e) => updateDraftField(idx, 'target_amount', e.target.value)}
+                                placeholder="bv. 500000"
+                                className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-gray-600 mb-1 text-[11px]">Looptijd (jaren):</label>
+                              <input
+                                type="number"
+                                min="1"
+                                max="60"
+                                value={item.years_to_goal ?? ''}
+                                onChange={(e) => updateDraftField(idx, 'years_to_goal', e.target.value)}
+                                placeholder="bv. 35"
+                                className="w-full px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-gray-900 outline-none"
+                              />
+                            </div>
+                          </>
+                        )}
                       </div>
+
+                      {availableHoldingsForGoal.length > 0 && (
+                        <div className="p-3 rounded-xl bg-white/80 border border-purple-200 space-y-2 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-gray-800">
+                              Bestaande aandelen/ETF&apos;s die meetellen voor dit doel:
+                            </span>
+                            <span className="text-[11px] font-bold text-purple-700">
+                              {(item.included_stock_ids || []).length} aangeduid
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                            {availableHoldingsForGoal.map(h => {
+                              const sid = Number(h.stockId);
+                              const curList = Array.isArray(item.included_stock_ids) ? item.included_stock_ids : [];
+                              const checked = curList.includes(sid);
+                              return (
+                                <button
+                                  key={h.stockId}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextList = checked ? curList.filter(id => id !== sid) : [...curList, sid];
+                                    updateDraftField(idx, 'included_stock_ids', nextList);
+                                  }}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold transition-all ${
+                                    checked
+                                      ? 'bg-purple-600 text-white border-purple-600'
+                                      : 'bg-white text-gray-700 border-gray-300 hover:border-purple-400'
+                                  }`}
+                                >
+                                  {checked ? '✓ ' : ''}{h.ticker} (€{Math.round(Number(h.currentValueEur || 0)).toLocaleString('nl-BE')})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       <button
                         type="button"
                         onClick={() => requestSaveActiveStrategy(item)}
                         disabled={savingConfigType === `save-${item.entry_id || item.priority_order}`}
-                        className={`w-full py-2 px-3 text-white text-xs font-extrabold rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                        className={`px-5 py-2.5 text-white text-xs font-extrabold rounded-xl shadow-2xs transition-all inline-flex items-center gap-1.5 disabled:opacity-50 ${
                           isEtf ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-indigo-600 hover:bg-indigo-700'
                         }`}
                       >
                         <i className="ph-bold ph-floppy-disk"></i>
-                        <span>Wijziging Opslaan</span>
+                        <span>Doel-instellingen Opslaan</span>
                       </button>
                     </div>
                   );
-                })}
+                })()}
               </div>
             )}
 
-            {/* Pensioen (WEBN) Calculator & Instellingen (Op de Strategie Builder pagina!) */}
+            {/* Pensioen / WEBN Calculator: alleen zichtbaar wanneer het geselecteerde doel een ETF/eindbedrag-doel is */}
             {pensionData && (() => {
+              const selectedDraft = activeStrategiesDraft.find(a => Number(a.entry_id) === Number(selectedTableGoalEntryId)) || activeStrategiesDraft[0];
+              if (selectedDraft && selectedDraft.strategy_type !== 'ETF' && selectedDraft.goal_mode !== 'target_amount') {
+                return null;
+              }
               const goals = Array.isArray(pensionData.goals) ? pensionData.goals : [];
               const currentGoalObj = creatingNewGoal
                 ? null

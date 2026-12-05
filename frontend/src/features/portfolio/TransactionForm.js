@@ -34,6 +34,12 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
     // Asset Type & Zoekfunctionaliteit (Lokaal + Wereldwijd via Yahoo Finance)
     const [assetTypes, setAssetTypes] = useState([]);
     const [selectedAssetTypeId, setSelectedAssetTypeId] = useState('');
+
+    // Strategie / Doel koppeling voor echte aankopen/verkopen
+    const [activeStrategies, setActiveStrategies] = useState([]);
+    const [strategyLinkMode, setStrategyLinkMode] = useState('AUTO'); // 'AUTO' | 'SINGLE' | 'SPLIT'
+    const [selectedSingleEntryId, setSelectedSingleEntryId] = useState('');
+    const [splitAllocations, setSplitAllocations] = useState({}); // { [entry_id]: pct }
     const [stockSearch, setStockSearch] = useState(
         transactionToEdit && transactionToEdit.ticker_symbol
             ? `${transactionToEdit.ticker_symbol} ${transactionToEdit.stock_name ? `(${transactionToEdit.stock_name})` : ''}`.trim()
@@ -49,13 +55,22 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
         Promise.all([
             http.get('/stocks'),
             http.get('/watchlist/asset-types'),
-            http.get('/brokers').catch(() => ({ data: null }))
-        ]).then(([stocksRes, typesRes, brokersRes]) => {
+            http.get('/brokers').catch(() => ({ data: null })),
+            http.get('/strategies/my-config').catch(() => ({ data: null }))
+        ]).then(([stocksRes, typesRes, brokersRes, stratCfgRes]) => {
             const sortedStocks = (stocksRes.data || []).sort((a, b) => (a.ticker || '').localeCompare(b.ticker || ''));
             setStocks(sortedStocks);
             setAssetTypes(typesRes.data || []);
             if (brokersRes?.data && brokersRes.data.length > 0) {
                 setBrokers(brokersRes.data);
+            }
+            const actList = stratCfgRes?.data?.activeStrategies || [];
+            setActiveStrategies(actList);
+            if (actList.length > 0) {
+                setSelectedSingleEntryId(String(actList[0].entry_id));
+                const initSplit = {};
+                actList.forEach((s, idx) => { initSplit[s.entry_id] = idx === 0 ? 100 : 0; });
+                setSplitAllocations(initSplit);
             }
         }).catch(err => console.error('Fout bij ophalen data:', err));
     }, []);
@@ -180,11 +195,49 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
         };
 
         try {
+            let savedTxId = transactionToEdit?.id || null;
             if (transactionToEdit) {
                 await http.put(`/portfolio/transactions/${transactionToEdit.id}`, newTransaction);
             } else {
-                await http.post('/portfolio/addTransaction', newTransaction);
+                const addRes = await http.post('/portfolio/addTransaction', newTransaction);
+                savedTxId = addRes.data?.transaction_id || null;
             }
+
+            // Koppel transactie aan 1 of meerdere strategieën/doelen indien gekozen
+            if (!isCashTransaction && savedTxId && strategyLinkMode !== 'AUTO' && activeStrategies.length > 0) {
+                const qtyNum = Number(quantity || 0);
+                const priceNum = Number(transactionPrice || 0);
+                const fx = String(currency || 'EUR').toUpperCase() === 'USD' ? (Number(exchangeRate) > 1 ? Number(exchangeRate) : 1.08) : 1;
+                const totalEur = (qtyNum * priceNum) / fx;
+                let allocationsPayload = [];
+
+                if (strategyLinkMode === 'SINGLE' && selectedSingleEntryId) {
+                    allocationsPayload = [{
+                        activeEntryId: Number(selectedSingleEntryId),
+                        shares: qtyNum,
+                        amountEur: Number(totalEur.toFixed(2))
+                    }];
+                } else if (strategyLinkMode === 'SPLIT') {
+                    allocationsPayload = activeStrategies
+                        .map(s => {
+                            const pct = Number(splitAllocations[s.entry_id] || 0);
+                            return {
+                                activeEntryId: Number(s.entry_id),
+                                shares: Number(((qtyNum * pct) / 100).toFixed(6)),
+                                amountEur: Number(((totalEur * pct) / 100).toFixed(2))
+                            };
+                        })
+                        .filter(a => a.shares > 0);
+                }
+
+                if (allocationsPayload.length > 0) {
+                    await http.post('/portfolio/allocate-transaction', {
+                        transactionId: savedTxId,
+                        allocations: allocationsPayload
+                    });
+                }
+            }
+
             if (onSuccess) onSuccess(transactionTime);
         } catch (err) {
             if (err.response && err.response.status === 409) {
@@ -491,6 +544,77 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
                     </div>
                 </div>
             </div>
+
+            {/* 3. Koppelen aan Strategie / Doel */}
+            {!isCashTransaction && activeStrategies.length > 0 && (
+                <div className="bg-emerald-50/50 p-4 rounded-xl border border-emerald-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-950">
+                            3. Koppelen aan Strategie / Doel
+                        </span>
+                        <div className="inline-flex rounded-lg bg-white p-0.5 border border-emerald-200 text-[11px] font-bold">
+                            {[
+                                { id: 'AUTO', label: 'Automatisch' },
+                                { id: 'SINGLE', label: '1 Doel kiezen' },
+                                { id: 'SPLIT', label: 'Verdelen (%)' }
+                            ].map(m => (
+                                <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => setStrategyLinkMode(m.id)}
+                                    className={`px-2.5 py-1 rounded-md transition-all ${
+                                        strategyLinkMode === m.id
+                                            ? 'bg-emerald-600 text-white font-black'
+                                            : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                >
+                                    {m.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {strategyLinkMode === 'SINGLE' && (
+                        <select
+                            value={selectedSingleEntryId}
+                            onChange={(e) => setSelectedSingleEntryId(e.target.value)}
+                            className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-gray-900 outline-none"
+                        >
+                            {activeStrategies.map(s => (
+                                <option key={s.entry_id} value={s.entry_id}>
+                                    #{s.priority_order} {s.goalName || s.name} ({s.strategy_type})
+                                </option>
+                            ))}
+                        </select>
+                    )}
+
+                    {strategyLinkMode === 'SPLIT' && (
+                        <div className="space-y-2">
+                            {activeStrategies.map(s => (
+                                <div key={s.entry_id} className="flex items-center justify-between gap-3 bg-white px-3 py-2 rounded-lg border border-emerald-200 text-xs">
+                                    <span className="font-bold text-gray-800 truncate">
+                                        #{s.priority_order} {s.goalName || s.name}
+                                    </span>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            value={splitAllocations[s.entry_id] ?? 0}
+                                            onChange={(e) => setSplitAllocations(prev => ({
+                                                ...prev,
+                                                [s.entry_id]: Number(e.target.value)
+                                            }))}
+                                            className="w-16 px-2 py-1 border border-gray-300 rounded-md font-bold text-right"
+                                        />
+                                        <span className="font-bold text-gray-500">%</span>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
 
             <div className="flex justify-end space-x-3 pt-3 border-t border-gray-200">
                 <button

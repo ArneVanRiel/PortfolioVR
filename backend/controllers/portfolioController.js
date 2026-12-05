@@ -2564,7 +2564,7 @@ const addTransaction = async (req, res) => {
         return res.status(409).json({ message: 'Deze transactie bestaat al in de database (duplicaat).' });
     }
 
-    await pool.request()
+    const insertRes = await pool.request()
       .input('user_id', sql.Int, user_id)
       .input('aandeel_id', sql.Int, isCash ? null : aandeel_id)
       .input('broker_id', sql.Int, effectiveBrokerId)
@@ -2579,8 +2579,11 @@ const addTransaction = async (req, res) => {
       .input('import_source', sql.NVarChar, import_source)
       .query(`
         INSERT INTO PF_transactions (user_id, aandeel_id, broker_id, transaction_type, quantity, currency, price, purchase_time, fees, taxes, exchange_rate, import_source, created_at, updated_at)
+        OUTPUT INSERTED.id
         VALUES (@user_id, @aandeel_id, @broker_id, @transaction_type, @quantity, @currency, @price, @purchase_time, @fees, @taxes, @exchange_rate, @import_source, GETDATE(), GETDATE())
       `);
+
+    const insertedId = insertRes.recordset?.[0]?.id || null;
 
     // Synchroniseer prijzen op de achtergrond alleen indien aandeel_id aanwezig is
     if (aandeel_id) {
@@ -2589,7 +2592,7 @@ const addTransaction = async (req, res) => {
     clearPortfolioCache(user_id);
     autoSyncBrokerBalancesInternal(user_id).catch(e => console.warn('Auto cash sync error:', e.message));
 
-    res.status(201).json({ message: 'Transactie succesvol toegevoegd' });
+    res.status(201).json({ message: 'Transactie succesvol toegevoegd', transaction_id: insertedId });
   } catch (error) {
     console.error('Fout bij toevoegen transactie:', error);
     res.status(500).json({ message: 'Serverfout bij toevoegen transactie' });
@@ -7909,9 +7912,9 @@ const getStrategyPortfolios = async (req, res) => {
                 .input('userId', sql.Int, userId)
                 .query(`
                     SELECT ua.id AS active_entry_id, ua.strategy_id, ua.priority_order, ua.custom_config_json,
-                           s.name AS strategy_name, ISNULL(s.strategy_type, 'STOCKS') AS strategy_type
+                           ISNULL(s.name, 'Doel zonder strategie') AS strategy_name, ISNULL(s.strategy_type, 'GOAL_ONLY') AS strategy_type
                     FROM PF_UserActiveStrategies ua
-                    INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+                    LEFT JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
                     WHERE ua.user_id = @userId
                     ORDER BY ua.priority_order ASC, ua.id ASC
                 `),
@@ -8083,6 +8086,21 @@ const getStrategyPortfolios = async (req, res) => {
     }
 };
 
+const ensureTransactionStrategyAllocationsTable = async (pool) => {
+    await pool.request().query(`
+        IF OBJECT_ID('PF_TransactionStrategyAllocations', 'U') IS NULL
+        CREATE TABLE PF_TransactionStrategyAllocations (
+            allocation_id INT IDENTITY(1,1) PRIMARY KEY,
+            user_id INT NOT NULL,
+            transaction_id INT NOT NULL,
+            active_entry_id INT NOT NULL,
+            allocated_shares DECIMAL(18,6) NOT NULL,
+            allocated_amount_eur DECIMAL(18,2) NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL DEFAULT GETDATE()
+        )
+    `);
+};
+
 const allocateTransactionToStrategies = async (req, res) => {
     try {
         if (req.user?.role === 'demo') {
@@ -8096,6 +8114,7 @@ const allocateTransactionToStrategies = async (req, res) => {
         }
 
         const pool = await sql.connect(config);
+        await ensureTransactionStrategyAllocationsTable(pool);
         const txCheck = await pool.request()
             .input('txId', sql.Int, Number(transactionId))
             .input('userId', sql.Int, userId)
@@ -8136,6 +8155,88 @@ const allocateTransactionToStrategies = async (req, res) => {
     }
 };
 
+// Verdeel ALLE transacties (huidige bezittingen) van 1 aandeel/ETF over één of meerdere doelen/strategieën
+const allocateStockToStrategies = async (req, res) => {
+    try {
+        if (req.user?.role === 'demo') {
+            return res.status(403).json({ message: 'Demo-account kan bezittingen niet toewijzen.' });
+        }
+        const userId = getEffectiveUserId(req);
+        const { aandeelId, allocations } = req.body || {};
+
+        if (!aandeelId || !Array.isArray(allocations) || allocations.length === 0) {
+            return res.status(400).json({ message: 'Geef een geldig aandeel en doelverdeling op.' });
+        }
+
+        const totalPct = allocations.reduce((s, a) => s + Number(a.pct || 0), 0);
+        if (Math.abs(totalPct - 100) > 0.5) {
+            return res.status(400).json({ message: `De som van de percentages moet 100% zijn (nu ${totalPct.toFixed(1)}%).` });
+        }
+
+        const pool = await sql.connect(config);
+        await ensureTransactionStrategyAllocationsTable(pool);
+
+        const [txRes, fxRes] = await Promise.all([
+            pool.request()
+                .input('userId', sql.Int, userId)
+                .input('aandeelId', sql.Int, Number(aandeelId))
+                .query(`
+                    SELECT id, quantity, price, currency
+                    FROM PF_transactions
+                    WHERE user_id = @userId AND aandeel_id = @aandeelId AND transaction_type IN ('BUY', 'SELL')
+                `),
+            pool.request().query(`SELECT TOP 1 rate FROM DailyExchangeRates WHERE currency_pair = 'EURUSD' ORDER BY date DESC`)
+        ]);
+
+        const fxRate = Number(fxRes.recordset?.[0]?.rate || 1.08) || 1.08;
+        const txRows = txRes.recordset || [];
+        if (txRows.length === 0) {
+            return res.status(404).json({ message: 'Geen transacties gevonden voor dit aandeel.' });
+        }
+
+        for (const tx of txRows) {
+            await pool.request()
+                .input('txId', sql.Int, tx.id)
+                .input('userId', sql.Int, userId)
+                .query('DELETE FROM PF_TransactionStrategyAllocations WHERE transaction_id = @txId AND user_id = @userId');
+
+            const rawAmt = Number(tx.quantity || 0) * Number(tx.price || 0);
+            const amtEurTotal = String(tx.currency || 'EUR').toUpperCase() === 'USD' ? (rawAmt / fxRate) : rawAmt;
+
+            for (const al of allocations) {
+                const pct = Number(al.pct || 0);
+                if (pct <= 0 || !al.activeEntryId) continue;
+                const factor = pct / 100;
+                const shares = Number((Number(tx.quantity || 0) * factor).toFixed(6));
+                const amtEur = Number((amtEurTotal * factor).toFixed(2));
+                if (shares <= 0) continue;
+
+                await pool.request()
+                    .input('userId', sql.Int, userId)
+                    .input('txId', sql.Int, tx.id)
+                    .input('entryId', sql.Int, Number(al.activeEntryId))
+                    .input('shares', sql.Decimal(18, 6), shares)
+                    .input('amt', sql.Decimal(18, 2), amtEur)
+                    .query(`
+                        INSERT INTO PF_TransactionStrategyAllocations (user_id, transaction_id, active_entry_id, allocated_shares, allocated_amount_eur)
+                        VALUES (@userId, @txId, @entryId, @shares, @amt)
+                    `);
+            }
+        }
+
+        clearAdvisorCache();
+        clearPortfolioCache(userId);
+
+        res.json({
+            message: `Alle ${txRows.length} transacties van dit aandeel zijn gekoppeld aan de gekozen strategieën/doelen!`,
+            updatedTransactions: txRows.length
+        });
+    } catch (err) {
+        console.error('Fout bij koppelen aandeel aan strategieën:', err);
+        res.status(500).json({ message: 'Kon aandeel niet koppelen: ' + err.message });
+    }
+};
+
 module.exports = {
   recalculateAndStorePortfolioHistory,
   recalculateUserPortfolioHistoryQuiet,
@@ -8164,6 +8265,7 @@ module.exports = {
   calculateCryptoStrategyInternal,
   getStrategyPortfolios,
   allocateTransactionToStrategies,
+  allocateStockToStrategies,
   getDataStatus,
   clearAdvisorCache,
   clearPortfolioCache,

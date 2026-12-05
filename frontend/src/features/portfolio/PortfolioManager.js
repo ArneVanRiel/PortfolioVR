@@ -2367,60 +2367,6 @@ const PortfolioManager = () => {
             );
           })()}
 
-          {/* Waarde per Strategie (Aparte Portfolio's) Kaarten in Totaalbeeld */}
-          {selectedStrategyPortfolio === 'ALL' && activeTab === 'common' && (strategyPortfoliosData?.strategyPortfolios || []).length > 0 && (
-            <div className="bg-white rounded-2xl p-4 border border-gray-200/90 shadow-2xs space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-black uppercase tracking-wider text-gray-500">
-                  📊 Waarde per Strategie (Klik om als apart portfolio te openen)
-                </span>
-                <span className="text-xs font-black text-gray-900 privacy-blur">
-                  Totaal Belegd: {isIncognito ? '€ •••' : formatCurrency(strategyPortfoliosData.totalPortfolioValueEur)}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {strategyPortfoliosData.strategyPortfolios.map(sp => {
-                  const icon = sp.strategyType === 'ETF' ? '🛡️' : sp.strategyType === 'CRYPTO' ? '🪙' : '💎';
-                  return (
-                    <button
-                      key={sp.activeEntryId}
-                      type="button"
-                      onClick={() => setSelectedStrategyPortfolio(`ENTRY_${sp.activeEntryId}`)}
-                      className="p-3 rounded-xl border border-gray-200 hover:border-emerald-400 hover:bg-emerald-50/40 transition-all text-left flex flex-col justify-between gap-1"
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-black text-gray-900 truncate">{icon} {sp.name}</span>
-                        <span className="text-[10px] font-bold text-gray-400">#{sp.priorityOrder}</span>
-                      </div>
-                      <div className="flex items-baseline justify-between">
-                        <span className="text-sm font-black text-emerald-700 privacy-blur">
-                          {isIncognito ? '€ •••' : formatCurrency(sp.currentValueEur)}
-                        </span>
-                        <span className={`text-[10px] font-bold ${sp.gainLossEur >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                          {sp.gainLossEur >= 0 ? '+' : ''}{sp.gainLossPct}%
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-                {strategyPortfoliosData?.otherEtfs?.currentValueEur > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedStrategyPortfolio('OTHER_ETF')}
-                    className="p-3 rounded-xl border border-blue-200 bg-blue-50/30 hover:bg-blue-50/70 transition-all text-left flex flex-col justify-between gap-1"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-black text-blue-950 truncate">📦 Overige ETF&apos;s</span>
-                      <span className="text-[10px] font-bold text-blue-500">Om te zetten</span>
-                    </div>
-                    <span className="text-sm font-black text-blue-800 privacy-blur">
-                      {isIncognito ? '€ •••' : formatCurrency(strategyPortfoliosData.otherEtfs.currentValueEur)}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
           {/* Actiebalk voor transactions of dividends */}
           {['transactions', 'dividends'].includes(activeTab) && (
             <div className="bg-white p-3 sm:p-4 rounded-2xl border border-gray-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -2484,6 +2430,8 @@ const PortfolioManager = () => {
           availableBalanceData={availableBalanceData}
           brokerTotals={brokerTotals}
           setIsBrokerSyncOpen={setIsBrokerSyncOpen}
+          strategyPortfoliosData={strategyPortfoliosData}
+          onRefreshStrategyPortfolios={fetchPortfolioData}
         />
       )}
 

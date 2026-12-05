@@ -1,6 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Doughnut } from 'react-chartjs-2';
 import { useNavigate } from 'react-router-dom';
+import http from '../../../http-common';
+import toast from 'react-hot-toast';
 
 const CAT_COLORS = {
   'Funds': { bg: '#3699FF', text: 'text-blue-500', border: 'border-blue-500' },
@@ -112,7 +114,9 @@ const OverviewTab = ({
   otherCashSum = 0,
   availableBalanceData,
   brokerTotals = [],
-  setIsBrokerSyncOpen
+  setIsBrokerSyncOpen,
+  strategyPortfoliosData = null,
+  onRefreshStrategyPortfolios
 }) => {
   const navigate = useNavigate();
 
@@ -122,6 +126,58 @@ const OverviewTab = ({
   const [selectedGroups, setSelectedGroups] = useState([]);
 
   const [selectedHoldingForModal, setSelectedHoldingForModal] = useState(null);
+  const [stockAllocPcts, setStockAllocPcts] = useState({});
+  const [savingStockAlloc, setSavingStockAlloc] = useState(false);
+
+  useEffect(() => {
+    if (!selectedHoldingForModal) return;
+    const sps = strategyPortfoliosData?.strategyPortfolios || [];
+    if (sps.length === 0) return;
+    const ticker = String(selectedHoldingForModal.ticker || '').toUpperCase();
+    const totalQty = Number(selectedHoldingForModal.quantity || 0);
+    const nextPcts = {};
+    let assignedSum = 0;
+    sps.forEach(sp => {
+      const match = (sp.holdings || []).find(h => String(h.ticker || '').toUpperCase() === ticker);
+      const pct = (match && totalQty > 0) ? Math.round((Number(match.quantity || 0) / totalQty) * 100) : 0;
+      nextPcts[sp.activeEntryId] = pct;
+      assignedSum += pct;
+    });
+    if (assignedSum === 0 && sps[0]) {
+      nextPcts[sps[0].activeEntryId] = 100;
+    }
+    setStockAllocPcts(nextPcts);
+  }, [selectedHoldingForModal, strategyPortfoliosData]);
+
+  const handleSaveHoldingStrategyAllocation = async () => {
+    const stockId = selectedHoldingForModal?.aandeel_id || selectedHoldingForModal?.stock_id || selectedHoldingForModal?.id;
+    if (!stockId) {
+      toast.error('Geen geldig aandeel-ID gevonden.');
+      return;
+    }
+    const allocations = Object.entries(stockAllocPcts).map(([entryId, pct]) => ({
+      activeEntryId: Number(entryId),
+      pct: Number(pct || 0)
+    }));
+    const totalPct = allocations.reduce((s, a) => s + a.pct, 0);
+    if (Math.abs(totalPct - 100) > 0.5) {
+      toast.error(`De som moet 100% zijn (nu ${totalPct.toFixed(0)}%).`);
+      return;
+    }
+    setSavingStockAlloc(true);
+    try {
+      const res = await http.post('/portfolio/allocate-stock-to-strategies', {
+        aandeelId: stockId,
+        allocations
+      });
+      toast.success(res.data?.message || 'Bezittingen gekoppeld aan strategie/doel!');
+      if (onRefreshStrategyPortfolios) onRefreshStrategyPortfolios();
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Kon bezittingen niet koppelen.');
+    } finally {
+      setSavingStockAlloc(false);
+    }
+  };
   const [mobileSortOption, setMobileSortOption] = useState('pl_desc');
 
   const timeline = useMemo(() => historyTimelineData?.timeline || [], [historyTimelineData]);
@@ -176,12 +232,57 @@ const OverviewTab = ({
       if (donutGroupBy === 'currencies') {
         return selectedGroups.includes(meta.currency);
       }
+      if (donutGroupBy === 'strategy') {
+        return true; // Wordt hieronder exact per strategie-allocatie gefilterd
+      }
       return true;
     });
   }, [processedHoldings, selectedGroups, donutGroupBy]);
 
+  // Wanneer groepering 'strategy' actief is en 1 of meerdere doelen/strategieën gekozen zijn,
+  // filteren we op de exacte holdings & toegewezen hoeveelheden uit strategyPortfoliosData.
+  const effectiveDisplayedHoldings = useMemo(() => {
+    if (donutGroupBy !== 'strategy' || !selectedGroups || selectedGroups.length === 0) {
+      return displayedHoldings;
+    }
+    const allocMap = new Map();
+    const sps = strategyPortfoliosData?.strategyPortfolios || [];
+    selectedGroups.forEach(gKey => {
+      if (gKey === 'OTHER_ETF' && strategyPortfoliosData?.otherEtfs?.holdings) {
+        strategyPortfoliosData.otherEtfs.holdings.forEach(sh => {
+          const k = String(sh.ticker || '').toUpperCase();
+          const prev = allocMap.get(k) || { qty: 0, val: 0, inv: 0 };
+          allocMap.set(k, { qty: prev.qty + Number(sh.quantity || 0), val: prev.val + Number(sh.valueEur || 0), inv: prev.inv + Number(sh.investedEur || 0) });
+        });
+      } else if (String(gKey).startsWith('ENTRY_')) {
+        const entryId = Number(String(gKey).replace('ENTRY_', ''));
+        const matched = sps.find(sp => Number(sp.activeEntryId) === entryId);
+        (matched?.holdings || []).forEach(sh => {
+          const k = String(sh.ticker || '').toUpperCase();
+          const prev = allocMap.get(k) || { qty: 0, val: 0, inv: 0 };
+          allocMap.set(k, { qty: prev.qty + Number(sh.quantity || 0), val: prev.val + Number(sh.valueEur || 0), inv: prev.inv + Number(sh.investedEur || 0) });
+        });
+      }
+    });
+
+    if (allocMap.size === 0) return [];
+    return processedHoldings
+      .filter(h => allocMap.has(String(h.ticker || '').toUpperCase()))
+      .map(h => {
+        const alloc = allocMap.get(String(h.ticker || '').toUpperCase());
+        const ratio = Number(h.quantity || 0) > 0 ? Math.min(1, alloc.qty / Number(h.quantity)) : 1;
+        return {
+          ...h,
+          quantity: Number(alloc.qty.toFixed(4)),
+          value: ratio < 0.999 ? Number(alloc.val.toFixed(2)) : h.value,
+          total_invested: ratio < 0.999 ? Number(alloc.inv.toFixed(2)) : h.total_invested,
+          gainLoss: ratio < 0.999 ? Number((alloc.val - alloc.inv).toFixed(2)) : h.gainLoss
+        };
+      });
+  }, [donutGroupBy, selectedGroups, displayedHoldings, processedHoldings, strategyPortfoliosData]);
+
   const sortedMobileHoldings = useMemo(() => {
-    const list = [...displayedHoldings];
+    const list = [...effectiveDisplayedHoldings];
     if (mobileSortOption === 'pl_desc') {
       list.sort((a, b) => (Number(b.gainLoss) || 0) - (Number(a.gainLoss) || 0));
     } else if (mobileSortOption === 'pl_asc') {
@@ -192,7 +293,7 @@ const OverviewTab = ({
       list.sort((a, b) => String(a.ticker || '').localeCompare(String(b.ticker || '')));
     }
     return list;
-  }, [displayedHoldings, mobileSortOption]);
+  }, [effectiveDisplayedHoldings, mobileSortOption]);
 
   // Effectieve actuele of dynamische historische cash
   const effectiveCash = useMemo(() => {
@@ -382,6 +483,55 @@ const OverviewTab = ({
         totalVal += cashVal;
         totalInv += cashVal;
       }
+    } else if (donutGroupBy === 'strategy') {
+      const sps = strategyPortfoliosData?.strategyPortfolios || [];
+      sps.forEach(sp => {
+        const key = `ENTRY_${sp.activeEntryId}`;
+        const val = Number(sp.currentValueEur || 0);
+        const inv = Number(sp.investedEur || 0);
+        const icon = sp.strategyType === 'ETF' ? '🛡️' : sp.strategyType === 'CRYPTO' ? '🪙' : '💎';
+        groups[key] = {
+          key,
+          name: `${icon} ${sp.name}`,
+          shortLabel: sp.name,
+          value: val,
+          invested: inv,
+          count: (sp.holdings || []).length,
+          subtitle: `${(sp.holdings || []).length} posities • Prioriteit #${sp.priorityOrder}`
+        };
+        totalVal += val;
+        totalInv += inv;
+      });
+
+      if ((strategyPortfoliosData?.otherEtfs?.currentValueEur || 0) > 0) {
+        const o = strategyPortfoliosData.otherEtfs;
+        groups['OTHER_ETF'] = {
+          key: 'OTHER_ETF',
+          name: "📦 Overige ETF's",
+          shortLabel: "Overige ETF's",
+          value: Number(o.currentValueEur || 0),
+          invested: Number(o.investedEur || 0),
+          count: (o.holdings || []).length,
+          subtitle: `${(o.holdings || []).length} posities • Nog toe te wijzen / om te zetten`
+        };
+        totalVal += Number(o.currentValueEur || 0);
+        totalInv += Number(o.investedEur || 0);
+      }
+
+      if (cashVal > 0) {
+        groups['Cash'] = {
+          key: 'Cash',
+          name: 'Cash (Beschikbaar Saldo)',
+          shortLabel: 'Cash',
+          value: cashVal,
+          invested: cashVal,
+          count: 1,
+          isCash: true,
+          subtitle: 'Vrij beschikbaar vermogen op rekeningen & brokers'
+        };
+        totalVal += cashVal;
+        totalInv += cashVal;
+      }
     }
 
     return Object.values(groups)
@@ -392,7 +542,7 @@ const OverviewTab = ({
         investedPercentage: totalInv > 0 ? (g.invested / totalInv) * 100 : 0
       }))
       .sort((a, b) => b.value - a.value);
-  }, [processedHoldings, donutGroupBy, effectiveCash]);
+  }, [processedHoldings, donutGroupBy, effectiveCash, strategyPortfoliosData]);
 
   // Totale vermogenswaarde inclusief cash
   const totalPortfolioValue = useMemo(() => {
@@ -415,7 +565,7 @@ const OverviewTab = ({
         hasFilter: false
       };
     }
-    const belegd = displayedHoldings.reduce((acc, h) => acc + (Number(h.value) || 0), 0);
+    const belegd = effectiveDisplayedHoldings.reduce((acc, h) => acc + (Number(h.value) || 0), 0);
     const cash = isCashSelected ? effectiveCash : 0;
     return {
       belegd,
@@ -423,35 +573,65 @@ const OverviewTab = ({
       totaal: belegd + cash,
       hasFilter: true
     };
-  }, [selectedGroups, displayedHoldings, totalHoldingsValue, effectiveCash, isCashSelected]);
+  }, [selectedGroups, effectiveDisplayedHoldings, totalHoldingsValue, effectiveCash, isCashSelected]);
 
-  // Donut data configuratie met OPLICHTING / POP-OUT van geselecteerde schijven!
+  // Donut data configuratie: filtert ook de donut wanneer 1 of meerdere groepen aangeduid worden!
   const doughnutData = useMemo(() => {
     const isAnySelected = selectedGroups.length > 0;
 
-    const backgroundColors = groupedAllocationData.map(item => {
-      const isSelected = selectedGroups.includes(item.key || item.name);
-      if (!isAnySelected) return item.color;
-      return isSelected ? item.color : `${item.color}35`; // Dim niet-geselecteerde schijven
-    });
+    // Wanneer bij Strategie/Doel 1 specifieke strategie (niet Cash) geselecteerd is,
+    // toont de donut de verdeling van de holdings binnen dat gekozen doel/strategie!
+    if (donutGroupBy === 'strategy' && isAnySelected && !(selectedGroups.length === 1 && isCashSelected)) {
+      const sliceItems = effectiveDisplayedHoldings
+        .filter(h => Number(h.value || 0) > 0)
+        .sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
+      const sliceTotal = sliceItems.reduce((s, h) => s + Number(h.value || 0), 0) + (isCashSelected ? effectiveCash : 0);
 
-    const offsets = groupedAllocationData.map(item => {
-      const isSelected = selectedGroups.includes(item.key || item.name);
-      return isSelected ? 12 : 0; // Oplichten & uitschuiven van geselecteerde schijven
-    });
+      const labels = sliceItems.map(h => {
+        const pct = sliceTotal > 0 ? (Number(h.value || 0) / sliceTotal) * 100 : 0;
+        return `${h.ticker} (${pct.toFixed(1)}%)`;
+      });
+      const data = sliceItems.map(h => Number(h.value || 0));
+      const colors = sliceItems.map((h, idx) => getCatColor(h.ticker, idx).bg);
+
+      if (isCashSelected && effectiveCash > 0) {
+        const pct = sliceTotal > 0 ? (effectiveCash / sliceTotal) * 100 : 0;
+        labels.push(`Cash (${pct.toFixed(1)}%)`);
+        data.push(effectiveCash);
+        colors.push('#8B5CF6');
+      }
+
+      return {
+        labels,
+        datasets: [{
+          data,
+          backgroundColor: colors,
+          borderWidth: 2,
+          borderColor: '#ffffff',
+          hoverOffset: 14
+        }]
+      };
+    }
+
+    const activeSlices = isAnySelected
+      ? groupedAllocationData.filter(item => selectedGroups.includes(item.key || item.name))
+      : groupedAllocationData;
+    const sliceTotal = activeSlices.reduce((s, c) => s + Number(c.value || 0), 0);
 
     return {
-      labels: groupedAllocationData.map(c => `${c.shortLabel || c.name} (${c.percentage.toFixed(1)}%)`),
+      labels: activeSlices.map(c => {
+        const pct = sliceTotal > 0 ? (Number(c.value || 0) / sliceTotal) * 100 : 0;
+        return `${c.shortLabel || c.name} (${pct.toFixed(1)}%)`;
+      }),
       datasets: [{
-        data: groupedAllocationData.map(c => c.value),
-        backgroundColor: backgroundColors,
+        data: activeSlices.map(c => c.value),
+        backgroundColor: activeSlices.map(c => c.color),
         borderWidth: 2,
         borderColor: '#ffffff',
-        offset: offsets,
         hoverOffset: 14
       }]
     };
-  }, [groupedAllocationData, selectedGroups]);
+  }, [groupedAllocationData, selectedGroups, donutGroupBy, isCashSelected, effectiveDisplayedHoldings, effectiveCash]);
 
   const doughnutOptions = useMemo(() => ({
     responsive: true,
@@ -519,6 +699,7 @@ const OverviewTab = ({
   const groupLabelsMap = {
     holdings: 'Holdings',
     assettype: 'Assettype',
+    strategy: 'Strategie / Doel',
     broker: 'Broker',
     sector: 'Sector',
     currencies: 'Currencies'
@@ -569,6 +750,7 @@ const OverviewTab = ({
             {[
               { id: 'holdings', label: 'Holdings', icon: '💎' },
               { id: 'assettype', label: 'Assettype', icon: '📁' },
+              { id: 'strategy', label: 'Strategie / Doel', icon: '🎯' },
               { id: 'broker', label: 'Broker', icon: '🏦' },
               { id: 'sector', label: 'Sector', icon: '🌐' },
               { id: 'currencies', label: 'Currencies', icon: '💱' }
@@ -826,6 +1008,7 @@ const OverviewTab = ({
             {[
               { id: 'holdings', label: 'Holdings', icon: '💎' },
               { id: 'assettype', label: 'Assettype', icon: '📁' },
+              { id: 'strategy', label: 'Strategie / Doel', icon: '🎯' },
               { id: 'broker', label: 'Broker', icon: '🏦' },
               { id: 'sector', label: 'Sector', icon: '🌐' },
               { id: 'currencies', label: 'Currencies', icon: '💱' }
@@ -1193,13 +1376,16 @@ const OverviewTab = ({
               Holdings {isViewingHistoricalDate ? `op ${activeTimeMachinePoint?.date}` : ''}
             </h3>
             <span className="bg-gray-100 text-gray-700 text-xs font-bold px-2.5 py-1 rounded-full">
-              {displayedHoldings.length} {displayedHoldings.length !== processedHoldings.length ? `van ${processedHoldings.length}` : ''} Assets
+              {effectiveDisplayedHoldings.length} {effectiveDisplayedHoldings.length !== processedHoldings.length ? `van ${processedHoldings.length}` : ''} Assets
             </span>
 
             {/* Actieve Filter Badge als er via de verdeling gefilterd wordt */}
             {selectedGroups.length > 0 && (
               <span className="bg-blue-50 text-blue-700 border border-blue-200 text-xs font-black px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-2xs">
-                <span>🎯 Gefilterd op {groupLabelsMap[donutGroupBy]}: {selectedGroups.join(', ')}</span>
+                <span>🎯 Gefilterd op {groupLabelsMap[donutGroupBy]}: {selectedGroups.map(g => {
+                  const found = groupedAllocationData.find(x => (x.key || x.name) === g);
+                  return found ? (found.shortLabel || found.name) : g;
+                }).join(', ')}</span>
                 <button
                   type="button"
                   onClick={() => setSelectedGroups([])}
@@ -1288,7 +1474,7 @@ const OverviewTab = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {displayedHoldings.map((holding) => {
+                {effectiveDisplayedHoldings.map((holding) => {
                   const brokersList = Array.isArray(holding.brokers) && holding.brokers.length > 0
                     ? holding.brokers
                     : [{
@@ -1407,7 +1593,7 @@ const OverviewTab = ({
                   );
                 })}
 
-                {displayedHoldings.length === 0 && (
+                {effectiveDisplayedHoldings.length === 0 && (
                   <tr>
                     <td colSpan="12" className="px-6 py-8 text-center text-sm text-gray-500">
                       Geen posities gevonden voor de geselecteerde filter.
@@ -1585,6 +1771,60 @@ const OverviewTab = ({
                 {selectedHoldingForModal.primary_broker || 'eToro / DEGIRO'}
               </span>
             </div>
+
+            {/* Alle bezittingen van dit aandeel koppelen aan 1 of meerdere strategieën/doelen */}
+            {(strategyPortfoliosData?.strategyPortfolios || []).length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black text-emerald-950">🎯 Koppel alle bezittingen aan Strategie / Doel</span>
+                  <span className="text-[11px] font-bold text-emerald-700">
+                    Som: {Object.values(stockAllocPcts).reduce((s, v) => s + Number(v || 0), 0)}%
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {strategyPortfoliosData.strategyPortfolios.map(sp => (
+                    <div key={sp.activeEntryId} className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                      <span className="font-bold text-gray-800 truncate">#{sp.priorityOrder} {sp.name}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const onlyThis = {};
+                            strategyPortfoliosData.strategyPortfolios.forEach(x => {
+                              onlyThis[x.activeEntryId] = x.activeEntryId === sp.activeEntryId ? 100 : 0;
+                            });
+                            setStockAllocPcts(onlyThis);
+                          }}
+                          className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[10px] border border-emerald-200"
+                        >
+                          100%
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={stockAllocPcts[sp.activeEntryId] ?? 0}
+                          onChange={(e) => setStockAllocPcts(prev => ({
+                            ...prev,
+                            [sp.activeEntryId]: Number(e.target.value)
+                          }))}
+                          className="w-14 px-1.5 py-0.5 border border-gray-300 rounded font-bold text-right"
+                        />
+                        <span className="font-bold text-gray-500">%</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveHoldingStrategyAllocation}
+                  disabled={savingStockAlloc}
+                  className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs transition-all disabled:opacity-50"
+                >
+                  {savingStockAlloc ? 'Opslaan...' : 'Verdeling Opslaan voor Alle Bezittingen'}
+                </button>
+              </div>
+            )}
 
             {/* Actieknoppen */}
             <div className="pt-2 flex gap-2">

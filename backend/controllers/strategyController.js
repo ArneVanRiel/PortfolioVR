@@ -7,6 +7,7 @@ const formatFundingLabel = (mode, budget) => {
   if (mode === 'pct_total_portfolio') return `${val > 0 ? val.toFixed(0) : 50}% van Totale Portefeuillewaarde (Belegd + Cash)`;
   if (mode === 'pct_available_cash') return `${val > 0 ? val.toFixed(0) : 100}% van Beschikbare Vrije Cash`;
   if (mode === 'cash_plus_rotation') return 'Beschikbaar geld + Actieve rotatie';
+  if (mode === 'internal_cash_only') return 'Alleen interne cash / rotatie (geen nieuw geld)';
   return '100% van Beschikbaar vrij geld';
 };
 
@@ -17,6 +18,22 @@ const formatSellingLabel = (mode) => {
 };
 
 // Hulpfunctie: Hernummer prioriteiten (1, 2, 3...) en synchroniseer de primaire kolommen op PF_Users
+async function ensureGoalNullableStrategyColumn(pool) {
+  try {
+    await pool.request().query(`
+      IF EXISTS (
+        SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_NAME = 'PF_UserActiveStrategies' AND COLUMN_NAME = 'strategy_id' AND IS_NULLABLE = 'NO'
+      )
+      BEGIN
+        ALTER TABLE PF_UserActiveStrategies ALTER COLUMN strategy_id INT NULL;
+      END
+    `);
+  } catch (e) {
+    // Negeer als FK of rechten dit tegenhouden; blijft veilig werken
+  }
+}
+
 async function normalizeAndSyncUserActiveStrategies(pool, userId) {
   const activeRes = await pool.request()
     .input('userId', sql.Int, userId)
@@ -24,9 +41,10 @@ async function normalizeAndSyncUserActiveStrategies(pool, userId) {
       SELECT 
         ua.id, ua.user_id, ua.strategy_id, ua.priority_order,
         ua.funding_mode, ua.monthly_budget, ua.allow_selling, ua.activated_at, ua.updated_at,
-        s.name, ISNULL(s.strategy_type, 'STOCKS') AS strategy_type
+        ua.custom_config_json,
+        s.name, ISNULL(s.strategy_type, 'GOAL_ONLY') AS strategy_type
       FROM PF_UserActiveStrategies ua
-      INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+      LEFT JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
       WHERE ua.user_id = @userId
       ORDER BY ua.priority_order ASC, ua.updated_at DESC, ua.id ASC
     `);
@@ -46,8 +64,17 @@ async function normalizeAndSyncUserActiveStrategies(pool, userId) {
   }
 
   // Synchroniseer hoogste prioriteit STOCKS en hoogste prioriteit ETF naar PF_Users (voor backwards compatibility)
-  const topStock = rows.find(r => (r.strategy_type || 'STOCKS').toUpperCase() === 'STOCKS') || null;
-  const topEtf = rows.find(r => (r.strategy_type || 'STOCKS').toUpperCase() === 'ETF') || null;
+  const isGoalActive = (r) => {
+    try {
+      if (r.custom_config_json) {
+        const c = JSON.parse(r.custom_config_json);
+        if (c && c.isPaused) return false;
+      }
+    } catch {}
+    return true;
+  };
+  const topStock = rows.find(r => r.strategy_id && isGoalActive(r) && (r.strategy_type || 'STOCKS').toUpperCase() === 'STOCKS') || null;
+  const topEtf = rows.find(r => r.strategy_id && isGoalActive(r) && (r.strategy_type || 'STOCKS').toUpperCase() === 'ETF') || null;
 
   await pool.request()
     .input('userId', sql.Int, userId)
@@ -188,12 +215,12 @@ const getUserStrategyConfigAndHistory = async (req, res) => {
           ua.updated_at,
           s.name,
           s.description,
-          ISNULL(s.strategy_type, 'STOCKS') AS strategy_type,
+          ISNULL(s.strategy_type, 'GOAL_ONLY') AS strategy_type,
           s.is_system_default,
           s.parameters_json,
           s.performance_summary_json
         FROM PF_UserActiveStrategies ua
-        INNER JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+        LEFT JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
         WHERE ua.user_id = @userId
         ORDER BY ua.priority_order ASC, ua.id ASC
       `);
@@ -205,13 +232,18 @@ const getUserStrategyConfigAndHistory = async (req, res) => {
 
     const activeStrategies = (activeRes.recordset || []).map(row => {
       const customCfg = parseJsonSafe(row.custom_config_json);
+      const hasStrategy = Boolean(row.strategy_id);
       return {
         active_entry_id: row.active_entry_id,
-        strategy_id: row.strategy_id,
-        name: customCfg?.goalName || row.name,
-        base_strategy_name: row.name,
+        strategy_id: row.strategy_id || null,
+        has_strategy: hasStrategy,
+        name: customCfg?.goalName || row.name || 'Doel zonder strategie',
+        goal_name: customCfg?.goalName || row.name || 'Doel',
+        goal_mode: customCfg?.goalMode || (row.strategy_type === 'ETF' ? 'target_amount' : 'free'),
+        is_paused: Boolean(customCfg?.isPaused),
+        base_strategy_name: hasStrategy ? row.name : null,
         description: row.description,
-        strategy_type: (row.strategy_type || 'STOCKS').toUpperCase(),
+        strategy_type: hasStrategy ? (row.strategy_type || 'STOCKS').toUpperCase() : 'GOAL_ONLY',
         priority_order: row.priority_order,
         funding_mode: row.funding_mode || 'available_cash',
         funding_label: formatFundingLabel(row.funding_mode, row.monthly_budget),
@@ -487,11 +519,13 @@ const addOrUpdateActiveStrategy = async (req, res) => {
   try {
     const userId = getEffectiveUserId(req);
     const pool = await sql.connect(config);
+    await ensureGoalNullableStrategyColumn(pool);
 
     const {
       active_entry_id,
       strategy_id,
       replace_entry_id,
+      create_new,
       priority_order,
       funding_mode,
       monthly_budget,
@@ -500,30 +534,35 @@ const addOrUpdateActiveStrategy = async (req, res) => {
       notes
     } = req.body;
 
-    const targetStratId = Number(strategy_id || req.params.id);
-    if (!targetStratId) {
-      return res.status(400).json({ message: 'Selecteer een geldige strategie.' });
-    }
+    const rawStratId = strategy_id !== undefined ? strategy_id : req.params.id;
+    const targetStratId = (rawStratId !== null && rawStratId !== '' && Number(rawStratId) > 0) ? Number(rawStratId) : null;
 
-    const stratRes = await pool.request()
-      .input('id', sql.Int, targetStratId)
-      .query('SELECT strategy_id, name, ISNULL(strategy_type, \'STOCKS\') AS strategy_type, is_public, user_id, parameters_json FROM PF_Strategies WHERE strategy_id = @id');
-    if (stratRes.recordset.length === 0) {
-      return res.status(404).json({ message: 'Strategie niet gevonden.' });
-    }
-
-    const strat = stratRes.recordset[0];
-    if (!strat.is_public && strat.user_id !== userId && Number(userId) !== 1) {
-      return res.status(403).json({ message: 'Deze strategie is privé.' });
-    }
-
+    let strat = {
+      strategy_id: null,
+      name: custom_config?.goalName || 'Doel zonder strategie',
+      strategy_type: 'GOAL_ONLY',
+      parameters_json: null
+    };
     let stratParams = {};
-    try {
-      if (strat.parameters_json) stratParams = JSON.parse(strat.parameters_json);
-    } catch (e) {}
 
-    const sType = (strat.strategy_type || stratParams.strategyType || 'STOCKS').toUpperCase();
-    const normalizedType = sType === 'ETF' ? 'ETF' : sType === 'CRYPTO' ? 'CRYPTO' : 'STOCKS';
+    if (targetStratId) {
+      const stratRes = await pool.request()
+        .input('id', sql.Int, targetStratId)
+        .query('SELECT strategy_id, name, ISNULL(strategy_type, \'STOCKS\') AS strategy_type, is_public, user_id, parameters_json FROM PF_Strategies WHERE strategy_id = @id');
+      if (stratRes.recordset.length === 0) {
+        return res.status(404).json({ message: 'Strategie niet gevonden.' });
+      }
+      strat = stratRes.recordset[0];
+      if (!strat.is_public && strat.user_id !== userId && Number(userId) !== 1) {
+        return res.status(403).json({ message: 'Deze strategie is privé.' });
+      }
+      try {
+        if (strat.parameters_json) stratParams = JSON.parse(strat.parameters_json);
+      } catch (e) {}
+    }
+
+    const sType = targetStratId ? (strat.strategy_type || stratParams.strategyType || 'STOCKS').toUpperCase() : 'GOAL_ONLY';
+    const normalizedType = sType === 'ETF' ? 'ETF' : sType === 'CRYPTO' ? 'CRYPTO' : sType === 'GOAL_ONLY' ? 'GOAL_ONLY' : 'STOCKS';
 
     const effFundingMode = funding_mode || stratParams.fundingMode || (normalizedType === 'ETF' ? 'monthly_amount' : 'available_cash');
     let effMonthlyBudget = monthly_budget !== undefined
@@ -543,7 +582,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
     let oldStratId = null;
     let oldStratName = null;
 
-    // Check of we een bestaande actieve rij bewerken of dat deze strategy_id al actief is voor de gebruiker
+    // Check of we een bestaande actieve rij bewerken (alleen als create_new NIET true is)
     let existingEntry = null;
     if (entryIdToEdit) {
       const exRes = await pool.request()
@@ -556,7 +595,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
           WHERE ua.id = @entryId AND ua.user_id = @userId
         `);
       existingEntry = exRes.recordset[0] || null;
-    } else {
+    } else if (!create_new && targetStratId) {
       const sameStratRes = await pool.request()
         .input('stratId', sql.Int, targetStratId)
         .input('userId', sql.Int, userId)
@@ -611,9 +650,14 @@ const addOrUpdateActiveStrategy = async (req, res) => {
         WHERE user_id = @userId AND priority_order >= @prio AND id != @excludeId
       `);
 
-    const customCfgStr = custom_config && typeof custom_config === 'object'
-      ? JSON.stringify(custom_config)
-      : null;
+    let mergedCustomCfg = null;
+    if (existingEntry?.custom_config_json) {
+      try { mergedCustomCfg = JSON.parse(existingEntry.custom_config_json); } catch {}
+    }
+    if (custom_config && typeof custom_config === 'object') {
+      mergedCustomCfg = { ...(mergedCustomCfg || {}), ...custom_config };
+    }
+    const customCfgStr = mergedCustomCfg ? JSON.stringify(mergedCustomCfg) : null;
 
     if (existingEntry) {
       oldStratId = existingEntry.strategy_id;
@@ -621,7 +665,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
 
       await pool.request()
         .input('entryId', sql.Int, existingEntry.id)
-        .input('stratId', sql.Int, strat.strategy_id)
+        .input('stratId', sql.Int, strat.strategy_id || null)
         .input('prio', sql.Int, effPriority)
         .input('fMode', sql.VarChar, effFundingMode)
         .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
@@ -651,7 +695,7 @@ const addOrUpdateActiveStrategy = async (req, res) => {
 
       await pool.request()
         .input('userId', sql.Int, userId)
-        .input('stratId', sql.Int, strat.strategy_id)
+        .input('stratId', sql.Int, strat.strategy_id || null)
         .input('prio', sql.Int, effPriority)
         .input('fMode', sql.VarChar, effFundingMode)
         .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
@@ -666,52 +710,58 @@ const addOrUpdateActiveStrategy = async (req, res) => {
     }
 
     const updatedActiveList = await normalizeAndSyncUserActiveStrategies(pool, userId);
-    const currentItem = updatedActiveList.find(r => r.strategy_id === strat.strategy_id) || { priority_order: effPriority };
+    const currentItem = updatedActiveList.find(r => (existingEntry && r.id === existingEntry.id) || (strat.strategy_id && r.strategy_id === strat.strategy_id)) || { priority_order: effPriority };
 
     const fundingDesc = formatFundingLabel(effFundingMode, effMonthlyBudget);
     const sellingDesc = formatSellingLabel(effAllowSelling);
+    const displayName = mergedCustomCfg?.goalName || strat.name;
 
     let actionSummaryText = '';
-    if (oldStratId && oldStratId !== strat.strategy_id) {
-      actionSummaryText = `Strategie gewisseld van "${oldStratName}" naar "${strat.name}" (Prioriteit #${currentItem.priority_order}). Inleg: ${fundingDesc} • Verkopen: ${sellingDesc}. Meldingen van "${oldStratName}" blijven bewaard.`;
+    if (oldStratId && strat.strategy_id && oldStratId !== strat.strategy_id) {
+      actionSummaryText = `Strategie gewisseld voor "${displayName}" van "${oldStratName}" naar "${strat.name}" (Prioriteit #${currentItem.priority_order}). Inleg: ${fundingDesc}.`;
     } else if (existingEntry) {
-      actionSummaryText = `Instellingen bijgewerkt voor "${strat.name}" (Prioriteit #${currentItem.priority_order}). Inleg: ${fundingDesc} • Verkopen: ${sellingDesc}.`;
+      actionSummaryText = `Doelinstellingen bijgewerkt voor "${displayName}" (Prioriteit #${currentItem.priority_order}). Inleg: ${fundingDesc}.`;
     } else {
-      actionSummaryText = `Nieuwe actieve strategie toegevoegd: "${strat.name}" op Prioriteit #${currentItem.priority_order}. Inleg: ${fundingDesc} • Verkopen: ${sellingDesc}.`;
+      actionSummaryText = `Nieuw doel aangemaakt: "${displayName}" op Prioriteit #${currentItem.priority_order}. Inleg: ${fundingDesc}.`;
     }
 
-    await pool.request()
-      .input('userId', sql.Int, userId)
-      .input('sType', sql.VarChar, sType)
-      .input('oldId', sql.Int, oldStratId || null)
-      .input('oldName', sql.NVarChar, oldStratName || null)
-      .input('newId', sql.Int, strat.strategy_id)
-      .input('newName', sql.NVarChar, strat.name)
-      .input('fMode', sql.VarChar, effFundingMode)
-      .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
-      .input('aSell', sql.VarChar, effAllowSelling)
-      .input('notes', sql.NVarChar, notes || actionSummaryText)
-      .query(`
-        INSERT INTO PF_UserStrategyHistory 
-        (user_id, strategy_type, old_strategy_id, old_strategy_name, new_strategy_id, new_strategy_name, funding_mode, monthly_budget, allow_selling, changed_at, notes)
-        VALUES 
-        (@userId, @sType, @oldId, @oldName, @newId, @newName, @fMode, @mBudget, @aSell, GETDATE(), @notes)
-      `);
+    if (strat.strategy_id) {
+      await pool.request()
+        .input('userId', sql.Int, userId)
+        .input('sType', sql.VarChar, sType)
+        .input('oldId', sql.Int, oldStratId || null)
+        .input('oldName', sql.NVarChar, oldStratName || null)
+        .input('newId', sql.Int, strat.strategy_id)
+        .input('newName', sql.NVarChar, strat.name)
+        .input('fMode', sql.VarChar, effFundingMode)
+        .input('mBudget', sql.Decimal(18, 2), effMonthlyBudget)
+        .input('aSell', sql.VarChar, effAllowSelling)
+        .input('notes', sql.NVarChar, notes || actionSummaryText)
+        .query(`
+          INSERT INTO PF_UserStrategyHistory 
+          (user_id, strategy_type, old_strategy_id, old_strategy_name, new_strategy_id, new_strategy_name, funding_mode, monthly_budget, allow_selling, changed_at, notes)
+          VALUES 
+          (@userId, @sType, @oldId, @oldName, @newId, @newName, @fMode, @mBudget, @aSell, GETDATE(), @notes)
+        `).catch(() => {});
+    }
 
-    await pool.request()
-      .input('userId', sql.Int, userId)
-      .input('ticker', sql.NVarChar, sType === 'ETF' ? 'ETF-STRAT' : 'AANDELEN-STRAT')
-      .input('message', sql.NVarChar, actionSummaryText)
-      .input('actionTitle', sql.NVarChar, `🔄 Strategie Instelling (Prio #${currentItem.priority_order}): ${strat.name}`)
-      .input('stratId', sql.Int, strat.strategy_id)
-      .input('stratName', sql.NVarChar, strat.name)
-      .input('stratType', sql.VarChar, sType)
-      .query(`
-        INSERT INTO PF_Notifications
-        (user_id, stock_id, ticker, message, is_read, action_required, action_type, action_shares, action_pct, action_title, strategy_id, strategy_name, strategy_type, created_at)
-        VALUES
-        (@userId, NULL, @ticker, @message, 0, 0, 'STRATEGY_SWITCH', 0, 0, @actionTitle, @stratId, @stratName, @stratType, GETDATE())
-      `);
+    if (strat.strategy_id) {
+      const notifTicker = sType === 'ETF' ? 'ETF-STRAT' : sType === 'CRYPTO' ? 'CRYPTO-ST' : 'STOCK-STR';
+      await pool.request()
+        .input('userId', sql.Int, userId)
+        .input('ticker', sql.NVarChar, notifTicker)
+        .input('message', sql.NVarChar, actionSummaryText)
+        .input('actionTitle', sql.NVarChar, `🔄 Doel/Strategie (Prio #${currentItem.priority_order}): ${displayName}`)
+        .input('stratId', sql.Int, strat.strategy_id)
+        .input('stratName', sql.NVarChar, strat.name)
+        .input('stratType', sql.VarChar, sType)
+        .query(`
+          INSERT INTO PF_Notifications
+          (user_id, stock_id, ticker, message, is_read, action_required, action_type, action_shares, action_pct, action_title, strategy_id, strategy_name, strategy_type, created_at)
+          VALUES
+          (@userId, NULL, @ticker, @message, 0, 0, 'STRATEGY_SWITCH', 0, 0, @actionTitle, @stratId, @stratName, @stratType, GETDATE())
+        `).catch(nErr => console.warn('Notificatie opslaan overgeslagen:', nErr.message));
+    }
 
     try {
       const { clearAdvisorCache } = require('./portfolioController');

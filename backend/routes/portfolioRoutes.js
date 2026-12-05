@@ -24,6 +24,7 @@ const { // Renamed calculatePortfolioValues to recalculateAndStorePortfolioHisto
   getCryptoStrategyData,
   getStrategyPortfolios,
   allocateTransactionToStrategies,
+  allocateStockToStrategies,
   getDataStatus,
   getBaselinePrices2025
 } = require('../controllers/portfolioController');
@@ -44,6 +45,7 @@ router.get('/etf-strategy', getEtfStrategyData);
 router.get('/crypto-strategy', getCryptoStrategyData);
 router.get('/strategy-portfolios', getStrategyPortfolios);
 router.post('/allocate-transaction', allocateTransactionToStrategies);
+router.post('/allocate-stock-to-strategies', allocateStockToStrategies);
 router.get('/data-status', getDataStatus);
 router.post('/addTransaction', addTransaction);
 router.put('/transactions/:id', updateTransaction);
