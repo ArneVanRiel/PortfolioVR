@@ -8,6 +8,7 @@ import Dashboard from './features/dashboard/Dashboard.js';
 import Analysis from './features/analysis/Analysis.js';
 import StrategyStudioPage from './features/strategy/StrategyStudioPage.js';
 import PortfolioManager from './features/portfolio/PortfolioManager.js';
+import CashflowBudgetPage from './features/budget/CashflowBudgetPage.js';
 import Settings from './features/settings/settings.js';
 import PortfolioSettings from './features/settings/PortfolioSettings.js';
 import Profile from './features/profile/Profile.js';
@@ -358,6 +359,17 @@ function App() {
                     <span>Portfolio</span>
                   </Link>
                 )}
+                <Link
+                  to="/budget"
+                  className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
+                    location.pathname.startsWith('/budget')
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                  }`}
+                >
+                  <i className="ph-fill ph-wallet text-base"></i>
+                  <span>Budget</span>
+                </Link>
                 {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
                   <Link
                     to="/strategy-builder"
@@ -703,6 +715,7 @@ function App() {
               <Route path='/analysis/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewAnalysis)) ? <Analysis /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/strategy-builder/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewStrategyBuilder)) ? <StrategyStudioPage /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/portfolio' element={<ProtectedRoute><PortfolioManager /></ProtectedRoute>} />
+              <Route path='/budget' element={<ProtectedRoute><CashflowBudgetPage /></ProtectedRoute>} />
               <Route path='/portfolio-settings' element={<ProtectedRoute><PortfolioSettings /></ProtectedRoute>} />
               <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio-settings" replace />}</ProtectedRoute>} />
               <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio-settings" replace />}</ProtectedRoute>} />
@@ -721,6 +734,9 @@ function App() {
                 Portfolio
               </MobileBottomLink>
             )}
+            <MobileBottomLink to="/budget" iconClass="ph-fill ph-wallet" isActive={location.pathname.startsWith('/budget')}>
+              Budget
+            </MobileBottomLink>
             {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
               <MobileBottomLink to="/strategy-builder" iconClass="ph-fill ph-sliders-horizontal" isActive={location.pathname.startsWith('/strategy-builder')}>
                 Strategie builder

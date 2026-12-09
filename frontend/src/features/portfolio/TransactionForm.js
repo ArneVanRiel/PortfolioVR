@@ -64,7 +64,10 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
             if (brokersRes?.data && brokersRes.data.length > 0) {
                 setBrokers(brokersRes.data);
             }
-            const actList = stratCfgRes?.data?.activeStrategies || [];
+            const actList = (stratCfgRes?.data?.activeStrategies || []).map(s => ({
+                ...s,
+                entry_id: s.active_entry_id || s.entry_id
+            }));
             setActiveStrategies(actList);
             if (actList.length > 0) {
                 setSelectedSingleEntryId(String(actList[0].entry_id));
@@ -590,27 +593,67 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
 
                     {strategyLinkMode === 'SPLIT' && (
                         <div className="space-y-2">
-                            {activeStrategies.map(s => (
-                                <div key={s.entry_id} className="flex items-center justify-between gap-3 bg-white px-3 py-2 rounded-lg border border-emerald-200 text-xs">
-                                    <span className="font-bold text-gray-800 truncate">
-                                        #{s.priority_order} {s.goalName || s.name}
-                                    </span>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            max="100"
-                                            value={splitAllocations[s.entry_id] ?? 0}
-                                            onChange={(e) => setSplitAllocations(prev => ({
-                                                ...prev,
-                                                [s.entry_id]: Number(e.target.value)
-                                            }))}
-                                            className="w-16 px-2 py-1 border border-gray-300 rounded-md font-bold text-right"
-                                        />
-                                        <span className="font-bold text-gray-500">%</span>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-emerald-900 font-semibold">
+                                    Verdeel de eenheden over je doelen (bv. 5 stuks → 1,49 / 1,75 / 1,75):
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const etfMonthlyGoals = activeStrategies.filter(s => !s.is_paused && s.funding_mode === 'monthly_amount' && Number(s.monthly_budget || 0) > 0);
+                                        const poolGoals = etfMonthlyGoals.length > 0 ? etfMonthlyGoals : activeStrategies.filter(s => !s.is_paused);
+                                        const totalM = poolGoals.reduce((sum, s) => sum + Number(s.monthly_budget || 0), 0);
+                                        if (totalM <= 0) return;
+                                        const next = {};
+                                        let runningPct = 0;
+                                        activeStrategies.forEach(s => { next[s.entry_id] = 0; });
+                                        poolGoals.forEach((s, idx) => {
+                                            if (idx === poolGoals.length - 1) {
+                                                next[s.entry_id] = +(100 - runningPct).toFixed(2);
+                                            } else {
+                                                const p = +((Number(s.monthly_budget || 0) / totalM) * 100).toFixed(2);
+                                                next[s.entry_id] = p;
+                                                runningPct += p;
+                                            }
+                                        });
+                                        setSplitAllocations(next);
+                                    }}
+                                    className="px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-black transition-colors shrink-0"
+                                >
+                                    📊 Verdeel o.b.v. maandbedragen
+                                </button>
+                            </div>
+                            {activeStrategies.map(s => {
+                                const pctVal = Number(splitAllocations[s.entry_id] ?? 0);
+                                const calcShares = Number(quantity || 0) > 0 ? ((Number(quantity) * pctVal) / 100) : 0;
+                                return (
+                                    <div key={s.entry_id} className="flex items-center justify-between gap-3 bg-white px-3 py-2 rounded-lg border border-emerald-200 text-xs">
+                                        <span className="font-bold text-gray-800 truncate">
+                                            #{s.priority_order} {s.goal_name || s.goalName || s.name}
+                                        </span>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                            {Number(quantity || 0) > 0 && (
+                                                <span className="text-[11px] font-bold text-emerald-700">
+                                                    ({calcShares.toFixed(2)} st.)
+                                                </span>
+                                            )}
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="0.01"
+                                                value={pctVal}
+                                                onChange={(e) => setSplitAllocations(prev => ({
+                                                    ...prev,
+                                                    [s.entry_id]: Number(e.target.value)
+                                                }))}
+                                                className="w-16 px-2 py-1 border border-gray-300 rounded-md font-bold text-right"
+                                            />
+                                            <span className="font-bold text-gray-500">%</span>
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>

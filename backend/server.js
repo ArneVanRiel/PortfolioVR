@@ -19,6 +19,7 @@ const screenerRoutes = require('./routes/screenerRoutes');
 const backtestRoutes = require('./routes/backtestRoutes');
 const strategyRoutes = require('./routes/strategyRoutes');
 const ideasRoutes = require('./routes/ideasRoutes');
+const cashflowRoutes = require('./routes/cashflowRoutes');
 const authRoutes = require('./routes/authRoutes');
 const verifyToken = require('./middleware/authMiddleware');
 
@@ -131,6 +132,7 @@ app.use('/api/screener', verifyToken, screenerRoutes);
 app.use('/api/backtest', verifyToken, backtestRoutes);
 app.use('/api/strategies', strategyRoutes);
 app.use('/api/ideas', verifyToken, ideasRoutes);
+app.use('/api/cashflow', verifyToken, cashflowRoutes);
 
 const notificationController = require('./controllers/notificationController');
 app.get('/api/notifications', verifyToken, notificationController.getNotifications);

@@ -456,7 +456,7 @@ const syncEtoroDataInternal = async (userId = 1) => {
                     const aandeelId = await ensureStockId(ticker, name, isEtf);
                     if (!aandeelId) return;
                     const purchaseTime = new Date(dateStr);
-                    await pool.request()
+                    const apiInsRes = await pool.request()
                         .input('user_id', sql.Int, userId)
                         .input('aandeel_id', sql.Int, aandeelId)
                         .input('broker_id', sql.Int, 1)
@@ -475,12 +475,27 @@ const syncEtoroDataInternal = async (userId = 1) => {
                                 currency, price, purchase_time, fees, taxes, exchange_rate,
                                 import_source, created_at, updated_at
                             )
+                            OUTPUT INSERTED.id
                             VALUES (
                                 @user_id, @aandeel_id, @broker_id, @transaction_type, @quantity,
                                 @currency, @price, @purchase_time, @fees, @taxes, @exchange_rate,
                                 @import_source, GETDATE(), GETDATE()
                             )
                         `);
+                    const apiTxId = apiInsRes.recordset?.[0]?.id || null;
+                    if (apiTxId) {
+                        const { autoAllocateTransactionToGoals } = require('./portfolioController');
+                        await autoAllocateTransactionToGoals(pool, {
+                            userId,
+                            transactionId: apiTxId,
+                            aandeelId,
+                            transactionType: type,
+                            quantity: Number(qty),
+                            price: Number(price),
+                            currency: 'USD',
+                            purchaseTime
+                        });
+                    }
                     existingTxs.push({
                         aandeel_id: aandeelId,
                         ticker_symbol: ticker,

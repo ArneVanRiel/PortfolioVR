@@ -85,7 +85,7 @@ const StrategyStudioPage = () => {
         http.get('/strategies/my-config'),
         http.get('/strategies'),
         http.get(`/portfolio/etf-strategy?userId=${uid || 1}`).catch(() => ({ data: null })),
-        http.get(`/balance/available?userId=${uid || 1}`).catch(() => ({ data: null }))
+        http.get('/balance/available/latest-balance').catch(() => ({ data: null }))
       ]);
       if (balRes?.data) {
         const cashVal = Number(balRes.data.totalAmount ?? balRes.data.investableCash ?? balRes.data.availableCash ?? 0);

@@ -2585,6 +2585,19 @@ const addTransaction = async (req, res) => {
 
     const insertedId = insertRes.recordset?.[0]?.id || null;
 
+    if (aandeel_id && insertedId) {
+      await autoAllocateTransactionToGoals(pool, {
+        userId: user_id,
+        transactionId: insertedId,
+        aandeelId: aandeel_id,
+        transactionType: transaction_type,
+        quantity,
+        price: isCash ? 1 : price,
+        currency,
+        purchaseTime: purchase_time
+      });
+    }
+
     // Synchroniseer prijzen op de achtergrond alleen indien aandeel_id aanwezig is
     if (aandeel_id) {
       fetchAndStorePricesForStock(aandeel_id);
@@ -2807,7 +2820,7 @@ const addMultipleTransactions = async (req, res) => {
           const externalId = t.external_id || t.order_id || null;
 
           // 3. Invoegen in PF_transactions
-          await pool.request()
+          const bulkInsRes = await pool.request()
             .input('user_id', sql.Int, effectiveUserId)
             .input('aandeel_id', sql.Int, aandeel_id)
             .input('broker_id', sql.Int, t.broker_id || 1)
@@ -2823,8 +2836,23 @@ const addMultipleTransactions = async (req, res) => {
             .input('external_id', sql.NVarChar, externalId)
             .query(`
               INSERT INTO PF_transactions (user_id, aandeel_id, broker_id, transaction_type, quantity, currency, price, purchase_time, fees, taxes, exchange_rate, import_source, external_id, created_at, updated_at)
+              OUTPUT INSERTED.id
               VALUES (@user_id, @aandeel_id, @broker_id, @transaction_type, @quantity, @currency, @price, @purchase_time, @fees, @taxes, @exchange_rate, @import_source, @external_id, GETDATE(), GETDATE())
             `);
+
+          const bulkTxId = bulkInsRes.recordset?.[0]?.id || null;
+          if (!isCash && aandeel_id && bulkTxId) {
+            await autoAllocateTransactionToGoals(pool, {
+              userId: effectiveUserId,
+              transactionId: bulkTxId,
+              aandeelId: aandeel_id,
+              transactionType: t.transaction_type,
+              quantity: Math.abs(t.quantity),
+              price: Math.abs(t.price),
+              currency: t.currency || 'USD',
+              purchaseTime: t.purchase_time
+            });
+          }
 
           added++;
           importedAandeelIds.add(aandeel_id);
@@ -6240,8 +6268,11 @@ const calculatePensionEtfStrategyInternal = async (
         } catch (e) {}
 
         const gName = gCfg.goalName || ent.strategy_name || (gIdx === 0 ? 'Pensioen' : `WEBN Doel #${gIdx + 1}`);
-        const gTarget = Math.max(1000, parseFloat(gCfg.targetAmount ?? 500000));
-        const gYears = Math.max(1, Math.min(70, parseFloat(gCfg.yearsToPension ?? 35)));
+        const gIsPaused = Boolean(gCfg.isPaused);
+        const gGoalMode = gCfg.goalMode || 'target_amount';
+        const gHasTarget = gGoalMode === 'target_amount' && Number(gCfg.targetAmount) > 0;
+        const gTarget = gHasTarget ? Math.max(1000, parseFloat(gCfg.targetAmount)) : 0;
+        const gYears = Math.max(1, Math.min(70, parseFloat(gCfg.yearsToGoal ?? gCfg.yearsToPension ?? 35)));
         const gInitialCap = Math.max(0, parseFloat(gCfg.initialCapital || 0));
         const gStartStr = gCfg.startDate || startDateStr;
         const gStartDt = new Date(gStartStr);
@@ -6261,17 +6292,23 @@ const calculatePensionEtfStrategyInternal = async (
         const gCurrentVal = +(gWebnVal + gInitialCap + gIncludedVal).toFixed(2);
 
         const gFvCurrent = +(gCurrentVal * Math.pow(1 + gMonthlyRate, gMonthsRem)).toFixed(2);
-        const gRemTarget = Math.max(0, gTarget - gFvCurrent);
         let gMonthlyReq = 0;
-        if (gRemTarget > 0) {
-            gMonthlyReq = gMonthlyRate > 0
-                ? (gRemTarget * gMonthlyRate) / (Math.pow(1 + gMonthlyRate, gMonthsRem) - 1)
-                : gRemTarget / gMonthsRem;
+        if (gIsPaused) {
+            gMonthlyReq = 0;
+        } else if (gGoalMode === 'fixed_monthly' || !gHasTarget) {
+            gMonthlyReq = +Math.max(0, Number(ent.monthly_budget || 0)).toFixed(2);
+        } else {
+            const gRemTarget = Math.max(0, gTarget - gFvCurrent);
+            if (gRemTarget > 0) {
+                gMonthlyReq = gMonthlyRate > 0
+                    ? (gRemTarget * gMonthlyRate) / (Math.pow(1 + gMonthlyRate, gMonthsRem) - 1)
+                    : gRemTarget / gMonthsRem;
+            }
+            gMonthlyReq = +gMonthlyReq.toFixed(2);
         }
-        gMonthlyReq = +gMonthlyReq.toFixed(2);
 
         let gMonthsElapsed = 0;
-        if (now >= gStartDt) {
+        if (!gIsPaused && now >= gStartDt) {
             let fm = (now.getFullYear() - gStartDt.getFullYear()) * 12 + (now.getMonth() - gStartDt.getMonth());
             if (now.getDate() < gStartDt.getDate()) fm -= 1;
             gMonthsElapsed = Math.max(1, fm + 1);
@@ -6285,12 +6322,14 @@ const calculatePensionEtfStrategyInternal = async (
         } else if (gIdx === 0 && allocRows.length === 0) {
             gSpent = actualSpentSinceStart;
         }
-        const gAvailablePot = Math.max(0, +(gAccruedPot - gSpent).toFixed(2));
+        const gAvailablePot = gIsPaused ? 0 : Math.max(0, +(gAccruedPot - gSpent).toFixed(2));
 
         return {
             activeEntryId: ent.active_entry_id,
             priorityOrder: ent.priority_order,
             goalName: gName,
+            goalMode: gGoalMode,
+            isPaused: gIsPaused,
             targetAmount: gTarget,
             yearsToPension: gYears,
             expectedReturnPct: gReturnPct,
@@ -6306,10 +6345,11 @@ const calculatePensionEtfStrategyInternal = async (
         };
     });
 
-    // Gecombineerde WEBN kooppot over ALLE actieve WEBN-doelen (voorkomt dubbele transactiekosten!)
-    const combinedAvailablePot = +goalsSummary.reduce((s, g) => s + g.availablePot, 0).toFixed(2);
-    const combinedMonthlyInvestment = +goalsSummary.reduce((s, g) => s + g.requiredMonthlyInvestment, 0).toFixed(2);
-    const effectivePotForBuy = goalsSummary.length > 1 ? combinedAvailablePot : availablePot;
+    // Gecombineerde WEBN kooppot over ALLE actieve (niet-gepauzeerde) WEBN-doelen (voorkomt dubbele transactiekosten!)
+    const activeGoalsForBuy = goalsSummary.filter(g => !g.isPaused);
+    const combinedAvailablePot = +activeGoalsForBuy.reduce((s, g) => s + g.availablePot, 0).toFixed(2);
+    const combinedMonthlyInvestment = +activeGoalsForBuy.reduce((s, g) => s + g.requiredMonthlyInvestment, 0).toFixed(2);
+    const effectivePotForBuy = activeGoalsForBuy.length > 1 ? combinedAvailablePot : availablePot;
     const canBuyNow = effectivePotForBuy >= minOrderAmount && currentPrice > 0;
 
     let sharesToBuyNow = 0;
@@ -6340,7 +6380,7 @@ const calculatePensionEtfStrategyInternal = async (
         }
     }
 
-    const effectiveMonthlyForFreq = goalsSummary.length > 1 ? combinedMonthlyInvestment : requiredMonthlyInvestment;
+    const effectiveMonthlyForFreq = activeGoalsForBuy.length > 1 ? combinedMonthlyInvestment : requiredMonthlyInvestment;
     const monthsPerOrder = effectiveMonthlyForFreq > 0
         ? Math.max(1, Math.ceil(minOrderAmount / effectiveMonthlyForFreq))
         : 1;
@@ -8101,6 +8141,154 @@ const ensureTransactionStrategyAllocationsTable = async (pool) => {
     `);
 };
 
+// Automatische koppeling van een echte transactie (handmatig, CSV of Broker API) aan 1 of meerdere actieve doelen,
+// rekening houdend met recente meldingen van strategieën én gedeelde ETF-doelen (zoals WEBN voor Pensioen + Kinderen).
+const autoAllocateTransactionToGoals = async (pool, { userId, transactionId, aandeelId, transactionType, quantity, price, currency, purchaseTime }) => {
+    try {
+        if (!transactionId || !aandeelId || !['BUY', 'SELL'].includes(String(transactionType || '').toUpperCase())) return;
+        const qtyNum = Math.abs(Number(quantity || 0));
+        if (qtyNum <= 0) return;
+
+        await ensureTransactionStrategyAllocationsTable(pool);
+
+        // Als er al handmatig een verdeling is opgeslagen, niets overschrijven
+        const existingAlloc = await pool.request()
+            .input('txId', sql.Int, Number(transactionId))
+            .input('userId', sql.Int, Number(userId))
+            .query('SELECT TOP 1 allocation_id FROM PF_TransactionStrategyAllocations WHERE transaction_id = @txId AND user_id = @userId');
+        if (existingAlloc.recordset.length > 0) return;
+
+        const txDate = purchaseTime ? new Date(purchaseTime) : new Date();
+        const winStart = new Date(txDate.getTime() - 14 * 86400000);
+        const winEnd = new Date(txDate.getTime() + 14 * 86400000);
+
+        const [stockRes, activeRes, notifRes, fxRes] = await Promise.all([
+            pool.request()
+                .input('aid', sql.Int, Number(aandeelId))
+                .query('SELECT aandeel_id, ticker_symbol, isin, asset_type_id FROM Stocks WHERE aandeel_id = @aid'),
+            pool.request()
+                .input('userId', sql.Int, Number(userId))
+                .query(`
+                    SELECT ua.id AS active_entry_id, ua.strategy_id, ua.priority_order, ua.funding_mode, ua.monthly_budget, ua.custom_config_json,
+                           ISNULL(s.strategy_type, 'GOAL_ONLY') AS strategy_type
+                    FROM PF_UserActiveStrategies ua
+                    LEFT JOIN PF_Strategies s ON ua.strategy_id = s.strategy_id
+                    WHERE ua.user_id = @userId AND ua.strategy_id IS NOT NULL
+                    ORDER BY ua.priority_order ASC, ua.id ASC
+                `),
+            pool.request()
+                .input('userId', sql.Int, Number(userId))
+                .input('aid', sql.Int, Number(aandeelId))
+                .input('wStart', sql.DateTime, winStart)
+                .input('wEnd', sql.DateTime, winEnd)
+                .query(`
+                    SELECT strategy_id, action_type, action_shares, created_at
+                    FROM PF_Notifications
+                    WHERE user_id = @userId AND stock_id = @aid
+                      AND created_at BETWEEN @wStart AND @wEnd
+                      AND action_type IN ('BUY', 'REBALANCE_BUY', 'SELL', 'REBALANCE_SELL', 'TRIM')
+                    ORDER BY created_at DESC
+                `).catch(() => ({ recordset: [] })),
+            pool.request().query(`SELECT TOP 1 rate FROM DailyExchangeRates WHERE currency_pair = 'EURUSD' ORDER BY date DESC`)
+        ]);
+
+        const stock = stockRes.recordset?.[0];
+        if (!stock) return;
+
+        const activeGoals = (activeRes.recordset || []).filter(g => {
+            try {
+                if (g.custom_config_json) {
+                    const cfg = JSON.parse(g.custom_config_json);
+                    if (cfg && cfg.isPaused) return false;
+                }
+            } catch {}
+            return true;
+        });
+        if (activeGoals.length === 0) return;
+
+        const fxRate = Number(fxRes.recordset?.[0]?.rate || 1.08) || 1.08;
+        const rawAmt = qtyNum * Math.abs(Number(price || 0));
+        const totalEur = String(currency || 'EUR').toUpperCase() === 'USD' ? (rawAmt / fxRate) : rawAmt;
+
+        const isWebn = String(stock.ticker_symbol || '').toUpperCase().startsWith('WEBN') || stock.isin === 'IE0003XJA0J9';
+        const isCrypto = Number(stock.asset_type_id) === 3 || String(stock.ticker_symbol || '').endsWith('-EUR');
+        const isEtf = Number(stock.asset_type_id) === 2;
+
+        let targetEntries = []; // [{ activeEntryId, weight }]
+
+        if (isWebn) {
+            const etfGoals = activeGoals.filter(g => String(g.strategy_type).toUpperCase() === 'ETF');
+            if (etfGoals.length > 0) {
+                targetEntries = etfGoals.map(g => {
+                    let cfg = {};
+                    try { if (g.custom_config_json) cfg = JSON.parse(g.custom_config_json); } catch {}
+                    let w = Number(g.monthly_budget || 0);
+                    if ((cfg.goalMode || 'target_amount') === 'target_amount' && Number(cfg.targetAmount) > 0 && w <= 0) {
+                        w = 100;
+                    }
+                    return { activeEntryId: g.active_entry_id, weight: Math.max(1, w) };
+                });
+            }
+        }
+
+        if (targetEntries.length === 0 && (notifRes.recordset || []).length > 0) {
+            const notifStratIds = new Set(notifRes.recordset.map(n => Number(n.strategy_id)).filter(Boolean));
+            const matchedGoals = activeGoals.filter(g => notifStratIds.has(Number(g.strategy_id)));
+            if (matchedGoals.length > 0) {
+                targetEntries = matchedGoals.map(g => {
+                    const nMatch = notifRes.recordset.find(n => Number(n.strategy_id) === Number(g.strategy_id));
+                    const w = Number(nMatch?.action_shares || 0) > 0
+                        ? Number(nMatch.action_shares)
+                        : Math.max(1, Number(g.monthly_budget || 100));
+                    return { activeEntryId: g.active_entry_id, weight: w };
+                });
+            }
+        }
+
+        if (targetEntries.length === 0) {
+            const desiredType = isCrypto ? 'CRYPTO' : isEtf ? 'ETF' : 'STOCKS';
+            const fallbackGoal = activeGoals.find(g => String(g.strategy_type).toUpperCase() === desiredType);
+            if (fallbackGoal) {
+                targetEntries = [{ activeEntryId: fallbackGoal.active_entry_id, weight: 1 }];
+            }
+        }
+
+        if (targetEntries.length === 0) return;
+
+        const totalWeight = targetEntries.reduce((s, t) => s + t.weight, 0);
+        if (totalWeight <= 0) return;
+
+        let usedShares = 0;
+        let usedEur = 0;
+        for (let i = 0; i < targetEntries.length; i++) {
+            const t = targetEntries[i];
+            const isLast = i === targetEntries.length - 1;
+            const shares = isLast
+                ? Math.max(0, +(qtyNum - usedShares).toFixed(6))
+                : +((qtyNum * (t.weight / totalWeight))).toFixed(6);
+            const amtEur = isLast
+                ? Math.max(0, +(totalEur - usedEur).toFixed(2))
+                : +((totalEur * (t.weight / totalWeight))).toFixed(2);
+            usedShares += shares;
+            usedEur += amtEur;
+            if (shares <= 0) continue;
+
+            await pool.request()
+                .input('userId', sql.Int, Number(userId))
+                .input('txId', sql.Int, Number(transactionId))
+                .input('entryId', sql.Int, Number(t.activeEntryId))
+                .input('shares', sql.Decimal(18, 6), shares)
+                .input('amt', sql.Decimal(18, 2), amtEur)
+                .query(`
+                    INSERT INTO PF_TransactionStrategyAllocations (user_id, transaction_id, active_entry_id, allocated_shares, allocated_amount_eur)
+                    VALUES (@userId, @txId, @entryId, @shares, @amt)
+                `);
+        }
+    } catch (e) {
+        console.warn('Auto-koppeling transactie naar doelen overgeslagen:', e.message);
+    }
+};
+
 const allocateTransactionToStrategies = async (req, res) => {
     try {
         if (req.user?.role === 'demo') {
@@ -8266,6 +8454,7 @@ module.exports = {
   getStrategyPortfolios,
   allocateTransactionToStrategies,
   allocateStockToStrategies,
+  autoAllocateTransactionToGoals,
   getDataStatus,
   clearAdvisorCache,
   clearPortfolioCache,

@@ -841,5 +841,6 @@ module.exports = {
     getUserCashAccounts,
     saveUserCashAccount,
     bulkSaveUserCashAccounts,
-    deleteUserCashAccount
+    deleteUserCashAccount,
+    syncUserCashAccountsToAvailableBalances
 };
