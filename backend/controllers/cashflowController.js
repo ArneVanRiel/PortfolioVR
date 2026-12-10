@@ -101,6 +101,7 @@ const getCashflowOverview = async (req, res) => {
           SELECT
             a.account_id, a.user_id AS owner_user_id, a.name, a.amount, a.purpose, a.include_in_investable,
             a.buffer_mode, a.monthly_fixed_expenses, a.buffer_months, a.fixed_buffer_amount,
+            a.updated_at AS balance_updated_at,
             u.username AS owner_username,
             CASE WHEN a.user_id = @userId THEN 1 ELSE 0 END AS is_owner
           FROM PF_UserCashAccounts a
@@ -174,12 +175,14 @@ const getCashflowOverview = async (req, res) => {
 
     const accounts = rawAccounts.map(a => {
       const aid = Number(a.account_id);
-      const calcDefaultBuf = a.buffer_mode === 'FIXED' && Number(a.fixed_buffer_amount || 0) > 0
-        ? Number(a.fixed_buffer_amount)
-        : (Number(a.monthly_fixed_expenses || 0) > 0 && Number(a.buffer_months || 0) > 0
-            ? Number(a.monthly_fixed_expenses) * Number(a.buffer_months)
-            : 0);
-      const safetyBuf = accBufMap.has(aid) ? accBufMap.get(aid) : calcDefaultBuf;
+      // Enige bron van waarheid voor de veiligheidsbuffer: de bufferinstelling op de rekening zelf (Rekeningen & Buffers)
+      const mode = String(a.buffer_mode || 'MULTIPLIER').toUpperCase();
+      const fixedVal = Number(a.fixed_buffer_amount || 0);
+      const mExp = Number(a.monthly_fixed_expenses || 0);
+      const mMonths = Number(a.buffer_months || 0);
+      const safetyBuf = mode === 'FIXED'
+        ? Math.max(0, fixedVal)
+        : (mExp > 0 && mMonths > 0 ? Math.max(0, mExp * mMonths) : 0);
       const members = membersByAcc.get(aid) || [];
       const acceptedMembers = members.filter(m => m.status === 'ACCEPTED');
       const isShared = acceptedMembers.length > 0 || !Boolean(a.is_owner);
@@ -195,11 +198,12 @@ const getCashflowOverview = async (req, res) => {
         amount: Number(a.amount || 0),
         purpose: a.purpose || 'INVESTING',
         include_in_investable: Boolean(a.include_in_investable),
-        buffer_mode: a.buffer_mode || 'MULTIPLIER',
-        monthly_fixed_expenses: Number(a.monthly_fixed_expenses || 0),
-        buffer_months: Number(a.buffer_months || 0),
-        fixed_buffer_amount: Number(a.fixed_buffer_amount || 0),
-        safety_buffer: Number(safetyBuf)
+        buffer_mode: mode,
+        monthly_fixed_expenses: mExp,
+        buffer_months: mMonths || 6,
+        fixed_buffer_amount: fixedVal,
+        safety_buffer: Number(safetyBuf),
+        balance_updated_at: a.balance_updated_at || null
       };
     });
 

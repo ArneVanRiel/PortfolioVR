@@ -306,7 +306,7 @@ const saveUserCashAccount = async (req, res) => {
         const pool = await sql.connect(config);
         await ensureCashAccountsTableAndSeed(pool, userId);
 
-        const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(purpose)
+        const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES', 'CASH', 'OTHER'].includes(purpose)
             ? purpose
             : 'INVESTING';
         const cleanBufMode = String(buffer_mode || 'MULTIPLIER').toUpperCase() === 'FIXED' ? 'FIXED' : 'MULTIPLIER';
@@ -388,7 +388,7 @@ const bulkSaveUserCashAccounts = async (req, res) => {
 
         for (const acc of accounts) {
             if (!acc.account_id) continue;
-            const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES'].includes(acc.purpose)
+            const cleanPurpose = ['INVESTING', 'EMERGENCY_BUFFER', 'SAVINGS_GOAL', 'DAILY_EXPENSES', 'CASH', 'OTHER'].includes(acc.purpose)
                 ? acc.purpose
                 : 'INVESTING';
             const cleanBufMode = String(acc.buffer_mode || 'MULTIPLIER').toUpperCase() === 'FIXED' ? 'FIXED' : 'MULTIPLIER';
