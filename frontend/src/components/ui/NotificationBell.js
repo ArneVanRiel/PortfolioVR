@@ -1,20 +1,104 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import http from '../../http-common';
 
-const NotificationBell = () => {
+function computeBudgetAlerts(cashflowData) {
+  if (!cashflowData) return [];
+  const alerts = [];
+
+  // 1. Openstaande uitnodigingen voor gemeenschappelijke rekeningen
+  (cashflowData.pendingInvitations || []).forEach(inv => {
+    alerts.push({
+      key: `invite-${inv.member_id}`,
+      kind: 'INVITE',
+      title: `Uitnodiging: ${inv.account_name}`,
+      message: `${inv.invited_by_username} nodigt je uit voor een gemeenschappelijke rekening.`,
+      target: '/budget'
+    });
+  });
+
+  // 2. Rekeningen waarvan vaste posten vervallen zijn sinds de laatste saldocontrole
+  const accounts = cashflowData.accounts || [];
+  const items = (cashflowData.items || []).filter(it => it.is_active && Number(it.amount) > 0);
+  const today = new Date();
+  const endDay = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const maxLookback = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate() - 31);
+
+  accounts.forEach(acc => {
+    if (!acc.balance_updated_at) return;
+    const lastUpd = new Date(acc.balance_updated_at);
+    if (isNaN(lastUpd.getTime())) return;
+
+    const startDay = new Date(lastUpd.getFullYear(), lastUpd.getMonth(), lastUpd.getDate() + 1);
+    if (startDay > endDay) return;
+    const iterStart = startDay < maxLookback ? maxLookback : startDay;
+
+    const accItems = items.filter(it =>
+      Number(it.account_id) === Number(acc.account_id) ||
+      (it.item_type === 'TRANSFER' && Number(it.target_account_id) === Number(acc.account_id))
+    );
+    if (accItems.length === 0) return;
+
+    const dueNames = [];
+    for (let d = new Date(iterStart); d <= endDay; d.setDate(d.getDate() + 1)) {
+      const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      const month1To12 = d.getMonth() + 1;
+      for (const it of accItems) {
+        const targetDay = Math.min(Number(it.day_of_month || 1), daysInMonth);
+        if (d.getDate() !== targetDay) continue;
+        const freq = it.frequency || 'MONTHLY';
+        let matches = freq === 'MONTHLY';
+        if (!matches) {
+          const diff = ((month1To12 - Number(it.billing_month || 1)) % 12 + 12) % 12;
+          if (freq === 'QUARTERLY') matches = diff % 3 === 0;
+          else if (freq === 'SEMI_ANNUAL') matches = diff % 6 === 0;
+          else if (freq === 'ANNUAL') matches = diff === 0;
+        }
+        if (matches) dueNames.push(it.description);
+      }
+    }
+
+    if (dueNames.length > 0) {
+      alerts.push({
+        key: `balance-${acc.account_id}`,
+        kind: 'BALANCE_CHECK',
+        title: `Saldo controleren: ${acc.name}`,
+        message: `${dueNames.slice(0, 2).join(', ')}${dueNames.length > 2 ? ` +${dueNames.length - 2} meer` : ''} zijn vervallen sinds je laatste update.`,
+        target: '/budget?tab=cashflow'
+      });
+    }
+  });
+
+  return alerts;
+}
+
+const NotificationBell = ({ budgetOnly = false, showStrategyAlerts = true }) => {
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState([]);
+  const [budgetAlerts, setBudgetAlerts] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
   const [filterTab, setFilterTab] = useState('ALL'); // 'ALL' | 'STOCKS' | 'ETF' | 'HISTORY'
   const dropdownRef = useRef(null);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     try {
-      const response = await http.get('/notifications');
-      setNotifications(response.data || []);
+      const tasks = [http.get('/cashflow').catch(() => null)];
+      if (!budgetOnly && showStrategyAlerts) {
+        tasks.push(http.get('/notifications').catch(() => null));
+      }
+      const [cfRes, notifRes] = await Promise.all(tasks);
+      if (cfRes?.data) {
+        setBudgetAlerts(computeBudgetAlerts(cfRes.data));
+      }
+      if (!budgetOnly && showStrategyAlerts && notifRes?.data) {
+        setNotifications(notifRes.data || []);
+      } else if (budgetOnly || !showStrategyAlerts) {
+        setNotifications([]);
+      }
     } catch (error) {
       console.error('Fout bij ophalen meldingen:', error);
     }
-  };
+  }, [budgetOnly, showStrategyAlerts]);
 
   const markAllAsRead = async () => {
     try {
@@ -38,8 +122,12 @@ const NotificationBell = () => {
   useEffect(() => {
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 300000);
-    return () => clearInterval(interval);
-  }, []);
+    window.addEventListener('balanceUpdated', fetchNotifications);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('balanceUpdated', fetchNotifications);
+    };
+  }, [fetchNotifications]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -51,10 +139,12 @@ const NotificationBell = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const hasActionRequired = notifications.some(n => n.action_required);
-  const actionCount = notifications.filter(n => n.action_required).length;
+  const strategyList = (!budgetOnly && showStrategyAlerts) ? notifications : [];
+  const totalCount = budgetAlerts.length + strategyList.length;
+  const hasActionRequired = budgetAlerts.length > 0 || strategyList.some(n => n.action_required);
+  const actionCount = budgetAlerts.length + strategyList.filter(n => n.action_required).length;
 
-  const filteredNotifications = notifications.filter(n => {
+  const filteredNotifications = strategyList.filter(n => {
     if (filterTab === 'ALL') return true;
     if (filterTab === 'HISTORY') return n.is_from_old_strategy || n.action_type === 'STRATEGY_SWITCH';
     if (filterTab === 'ETF') return n.strategy_type === 'ETF' && !n.is_from_old_strategy;
@@ -104,10 +194,10 @@ const NotificationBell = () => {
         <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
         </svg>
-        {notifications.length > 0 && (
+        {totalCount > 0 && (
           <span className={`absolute top-1 right-1 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white rounded-full ${hasActionRequired ? 'bg-red-600 animate-pulse ring-2 ring-red-300' : 'bg-red-500'}`}>
             {hasActionRequired && <span className="mr-0.5">⚡</span>}
-            {notifications.length}
+            {totalCount}
           </span>
         )}
       </button>
@@ -117,14 +207,16 @@ const NotificationBell = () => {
           <div className="p-3.5 border-b border-gray-100 bg-gray-50/90 space-y-2.5">
             <div className="flex justify-between items-center">
               <div className="flex items-center gap-2">
-                <h4 className="font-extrabold text-gray-900 text-sm">Persoonlijke Meldingen ({notifications.length})</h4>
+                <h4 className="font-extrabold text-gray-900 text-sm">
+                  {budgetOnly ? `Budget Meldingen (${totalCount})` : `Persoonlijke Meldingen (${totalCount})`}
+                </h4>
                 {actionCount > 0 && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 animate-pulse border border-red-200">
                     ⚡ {actionCount} {actionCount === 1 ? 'actie' : 'acties'}
                   </span>
                 )}
               </div>
-              {notifications.length > 0 && (
+              {!budgetOnly && strategyList.length > 0 && (
                 <button
                   onClick={markAllAsRead}
                   className="text-xs text-blue-600 hover:text-blue-800 font-bold"
@@ -134,7 +226,45 @@ const NotificationBell = () => {
               )}
             </div>
 
-            {/* Filter tabs per strategie */}
+            {/* Budget-meldingen (Saldo-check & Uitnodigingen) */}
+            {budgetAlerts.length > 0 && (
+              <div className="space-y-1.5">
+                {budgetAlerts.map(a => (
+                  <button
+                    key={a.key}
+                    type="button"
+                    onClick={() => {
+                      setIsOpen(false);
+                      navigate(a.target);
+                    }}
+                    className={`w-full text-left p-2.5 rounded-xl border transition-colors text-xs ${
+                      a.kind === 'INVITE'
+                        ? 'bg-indigo-50 hover:bg-indigo-100/80 border-indigo-200 text-indigo-950'
+                        : 'bg-amber-50 hover:bg-amber-100/80 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <div className="font-black flex items-center justify-between gap-2">
+                      <span>{a.kind === 'INVITE' ? '👥' : '🔔'} {a.title}</span>
+                      <span className="text-[10px] text-blue-700 font-extrabold shrink-0">Openen →</span>
+                    </div>
+                    <p className="text-[11px] opacity-85 mt-0.5">{a.message}</p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {budgetOnly && budgetAlerts.length === 0 && (
+              <div className="py-6 text-center text-xs text-gray-500">
+                <div className="text-2xl mb-1">✅</div>
+                <div className="font-bold text-gray-700">Alles up-to-date!</div>
+                <p className="text-[11px] text-gray-400 mt-0.5">
+                  Zodra een vaste post is vervallen, krijg je hier een seintje om je saldo te controleren.
+                </p>
+              </div>
+            )}
+
+            {/* Filter tabs per strategie (enkel voor gebruikers met strategie-meldingen) */}
+            {!budgetOnly && showStrategyAlerts && (
             <div className="flex items-center gap-1 bg-gray-200/70 p-1 rounded-xl text-[10px] font-bold">
               <button
                 onClick={() => setFilterTab('ALL')}
@@ -161,8 +291,10 @@ const NotificationBell = () => {
                 🕰️ Wissels
               </button>
             </div>
+            )}
           </div>
 
+          {!budgetOnly && showStrategyAlerts && (
           <div className="max-h-[420px] overflow-y-auto divide-y divide-gray-100">
             {filteredNotifications.length === 0 ? (
               <div className="p-8 text-center text-sm text-gray-400">
@@ -404,6 +536,7 @@ const NotificationBell = () => {
               })
             )}
           </div>
+          )}
         </div>
       )}
     </div>

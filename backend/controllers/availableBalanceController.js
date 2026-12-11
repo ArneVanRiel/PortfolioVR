@@ -67,7 +67,7 @@ async function ensureCashAccountsTableAndSeed(pool, userId) {
                 SELECT balance_type_id, type_name, amount FROM Latest WHERE rn = 1
             `);
 
-        const rows = existingRes.recordset || [];
+        const rows = (existingRes.recordset || []).filter(r => Number(r.amount || 0) > 0);
         if (rows.length > 0) {
             for (const r of rows) {
                 const lower = (r.type_name || '').toLowerCase();
@@ -90,26 +90,92 @@ async function ensureCashAccountsTableAndSeed(pool, userId) {
                     `);
             }
         } else {
-            // Standaard basisitems voor nieuwe gebruikers
-            await pool.request()
-                .input('userId', sql.Int, userId)
-                .query(`
-                    INSERT INTO PF_UserCashAccounts (user_id, name, balance_type_id, amount, purpose, include_in_investable, is_auto_broker)
-                    VALUES
-                        (@userId, 'Etoro Cash', 1, 0, 'INVESTING', 1, 1),
-                        (@userId, 'Degiro Cash', 2, 0, 'INVESTING', 1, 1),
-                        (@userId, 'Spaarrekening (Noodbuffer)', 4, 0, 'EMERGENCY_BUFFER', 0, 0)
-                `);
+            // Voor nieuwe gebruikers zonder bestaande AvailableBalances:
+            // laat PF_UserCashAccounts leeg zodat de Budget Onboarding Wizard direct opent
+            // en ze zelf hun eigen zicht-/spaarrekeningen kunnen aanmaken (zonder ongevraagde Etoro/Degiro rekeningen).
         }
     }
 }
 
-function formatCashAccountsSummary(accounts) {
+function computeAccountCashflowMinRequired(account, accItems, safetyBuffer, startDateObj = new Date()) {
+    const start = new Date(startDateObj.getFullYear(), startDateObj.getMonth(), startDateObj.getDate());
+    const activeItems = (accItems || []).filter(i => i.is_active !== false && Number(i.amount) > 0);
+    const accountId = Number(account.account_id);
+
+    const getEffectiveSign = (it) => {
+        if (it.item_type === 'INCOME') return 1;
+        if (it.item_type === 'TRANSFER') {
+            return Number(it.target_account_id) === accountId ? 1 : -1;
+        }
+        return -1;
+    };
+
+    const getMonthlyFactor = (freq) => {
+        if (freq === 'QUARTERLY') return 1 / 3;
+        if (freq === 'SEMI_ANNUAL') return 1 / 6;
+        if (freq === 'ANNUAL') return 1 / 12;
+        return 1;
+    };
+
+    let monthlyIncomeAvg = 0;
+    activeItems.forEach(it => {
+        const sign = getEffectiveSign(it);
+        const factor = getMonthlyFactor(it.frequency || 'MONTHLY');
+        const amt = Number(it.amount) || 0;
+        if (sign > 0) monthlyIncomeAvg += amt * factor;
+    });
+
+    // Zelfde horizon-regel als de Cashflow-engine in de frontend
+    const HORIZON = monthlyIncomeAvg > 0 ? 62 : 31;
+
+    const itemHitsDate = (it, dateObj) => {
+        const y = dateObj.getFullYear();
+        const m0 = dateObj.getMonth();
+        const m1 = m0 + 1;
+        const d = dateObj.getDate();
+        const daysInMonth = new Date(y, m0 + 1, 0).getDate();
+        const targetDay = Math.min(Number(it.day_of_month) || 1, daysInMonth);
+        if (d !== targetDay) return false;
+
+        const freq = (it.frequency || 'MONTHLY').toUpperCase();
+        if (freq === 'MONTHLY') return true;
+        const bm = Number(it.billing_month) || 1;
+        if (freq === 'ANNUAL') return m1 === bm;
+        if (freq === 'SEMI_ANNUAL') return ((m1 - bm + 12) % 6) === 0;
+        if (freq === 'QUARTERLY') return ((m1 - bm + 12) % 3) === 0;
+        return true;
+    };
+
+    let cum = 0;
+    let minCum = 0;
+    for (let t = 0; t <= HORIZON; t++) {
+        const d = new Date(start);
+        d.setDate(start.getDate() + t);
+        let netFlow = 0;
+        for (const it of activeItems) {
+            if (itemHitsDate(it, d)) {
+                const amt = Number(it.amount) || 0;
+                netFlow += getEffectiveSign(it) * amt;
+            }
+        }
+        cum += netFlow;
+        if (cum < minCum) minCum = cum;
+    }
+
+    const buf = Math.max(0, Number(safetyBuffer || 0));
+    return +(buf + Math.max(0, -minCum)).toFixed(2);
+}
+
+function formatCashAccountsSummary(accounts, cashflowItems = []) {
     let totalAllCash = 0;
     let totalRequiredBuffers = 0;
-    let eligibleCashPool = 0;
+    let totalMinRequiredAll = 0;
+    let investableSaldoSum = 0;
+    let investableMinRequiredSum = 0;
     let lockedSavingsCash = 0;
     let emergencyBufferCurrent = 0;
+
+    const todayObj = new Date();
 
     const formatted = accounts.map(a => {
         const amt = Number(a.amount || 0);
@@ -120,20 +186,29 @@ function formatCashAccountsSummary(accounts) {
         const hasBufferPurpose = a.purpose === 'EMERGENCY_BUFFER' || a.purpose === 'DAILY_EXPENSES';
 
         let requiredBuffer = 0;
-        if (hasBufferPurpose || bufMode === 'FIXED' && fixedBuf > 0 || monthlyExp > 0) {
+        if (hasBufferPurpose || (bufMode === 'FIXED' && fixedBuf > 0) || monthlyExp > 0) {
             requiredBuffer = bufMode === 'FIXED'
                 ? Math.max(0, +fixedBuf.toFixed(2))
                 : Math.max(0, +(monthlyExp * bufMonths).toFixed(2));
         }
 
-        totalAllCash += amt;
+        const accId = Number(a.account_id);
+        const accItems = (cashflowItems || []).filter(it =>
+            Number(it.account_id) === accId ||
+            (it.item_type === 'TRANSFER' && Number(it.target_account_id) === accId)
+        );
 
-        // Rekeningen met een bufferdoel óf aangevinkt als 'Belegbaar' doen mee in de globale buffer- & overschotberekening:
-        // Netto Belegbaar = max(0, (Cash op beleggingsrekeningen + Cash op bufferrekeningen) - Totale vereiste buffers)
-        const participatesInPool = Boolean(a.include_in_investable) || hasBufferPurpose || requiredBuffer > 0;
-        if (participatesInPool) {
-            eligibleCashPool += amt;
-            totalRequiredBuffers += requiredBuffer;
+        // nuMinNodig = buffer + gereserveerde/aankomende vaste lasten tot volgende inkomst
+        const nuMinNodig = computeAccountCashflowMinRequired(a, accItems, requiredBuffer, todayObj);
+        const vrijBesteedbaar = +(amt - nuMinNodig).toFixed(2);
+
+        totalAllCash += amt;
+        totalRequiredBuffers += requiredBuffer;
+        totalMinRequiredAll += nuMinNodig;
+
+        if (Boolean(a.include_in_investable)) {
+            investableSaldoSum += amt;
+            investableMinRequiredSum += nuMinNodig;
         } else {
             lockedSavingsCash += amt;
         }
@@ -156,19 +231,28 @@ function formatCashAccountsSummary(accounts) {
             buffer_months: bufMonths,
             fixed_buffer_amount: +fixedBuf.toFixed(2),
             required_buffer: requiredBuffer,
+            min_required_today: nuMinNodig,
+            free_to_spend_today: vrijBesteedbaar,
             surplus_or_deficit: accountSurplusOrDeficit,
             is_auto_broker: Boolean(a.is_auto_broker),
             updated_at: a.updated_at
         };
     });
 
-    const investableCash = Math.max(0, +(eligibleCashPool - totalRequiredBuffers).toFixed(2));
-    const bufferShortfall = Math.max(0, +(totalRequiredBuffers - eligibleCashPool).toFixed(2));
+    // Nieuwe rekenregels:
+    // 1. Totaal Vrij Besteedbaar (alle rekeningen) = SUM(saldo) - SUM(nuMinNodig)
+    const totalFreeToSpend = +(totalAllCash - totalMinRequiredAll).toFixed(2);
+    // 2. Belegbaar Overschot (enkel include_in_investable === true) = SUM(saldo) - SUM(nuMinNodig)
+    const investableRaw = +(investableSaldoSum - investableMinRequiredSum).toFixed(2);
+    const investableCash = Math.max(0, investableRaw);
+    const bufferShortfall = Math.max(0, +(-investableRaw).toFixed(2));
 
     return {
         accounts: formatted,
         totalAllCash: +totalAllCash.toFixed(2),
-        eligibleCashPool: +eligibleCashPool.toFixed(2),
+        eligibleCashPool: +investableSaldoSum.toFixed(2),
+        totalFreeToSpend,
+        investableRaw,
         investableCash,
         nonInvestableCash: +(totalAllCash - investableCash).toFixed(2),
         lockedSavingsCash: +lockedSavingsCash.toFixed(2),
@@ -178,12 +262,37 @@ function formatCashAccountsSummary(accounts) {
     };
 }
 
+async function fetchUserCashflowItemsSafe(pool, userId) {
+    try {
+        const res = await pool.request()
+            .input('userId', sql.Int, userId)
+            .query(`
+                IF OBJECT_ID('PF_CashflowItems', 'U') IS NOT NULL
+                BEGIN
+                    SELECT item_id, account_id, target_account_id, day_of_month, description,
+                           item_type, amount, is_active, frequency, billing_month
+                    FROM PF_CashflowItems
+                    WHERE is_active = 1
+                      AND (
+                          user_id = @userId
+                          OR account_id IN (SELECT account_id FROM PF_UserCashAccounts WHERE user_id = @userId)
+                          OR target_account_id IN (SELECT account_id FROM PF_UserCashAccounts WHERE user_id = @userId)
+                      )
+                END
+            `);
+        return res.recordset || [];
+    } catch {
+        return [];
+    }
+}
+
 async function syncUserCashAccountsToAvailableBalances(pool, userId) {
     const accRes = await pool.request()
         .input('userId', sql.Int, userId)
         .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId');
+    const cfItems = await fetchUserCashflowItemsSafe(pool, userId);
 
-    const summary = formatCashAccountsSummary(accRes.recordset || []);
+    const summary = formatCashAccountsSummary(accRes.recordset || [], cfItems);
     const investableCash = summary.investableCash;
 
     // Verdeel het netto belegbare cashbedrag naar AvailableBalances zodat alle strategieën (Pensioen, Losse Aandelen, etc.)
@@ -230,8 +339,9 @@ const getLatestAvailableBalance = async (req, res) => {
         const accRes = await pool.request()
             .input('userId', sql.Int, userId)
             .query('SELECT * FROM PF_UserCashAccounts WHERE user_id = @userId ORDER BY is_auto_broker DESC, account_id ASC');
+        const cfItems = await fetchUserCashflowItemsSafe(pool, userId);
 
-        const summary = formatCashAccountsSummary(accRes.recordset || []);
+        const summary = formatCashAccountsSummary(accRes.recordset || [], cfItems);
 
         const lastUpdateDateResult = await pool.request()
             .input('userId', sql.Int, userId)
@@ -247,6 +357,8 @@ const getLatestAvailableBalance = async (req, res) => {
 
         res.status(200).json({
             totalAmount: summary.investableCash,
+            investableRaw: summary.investableRaw,
+            totalFreeToSpend: summary.totalFreeToSpend,
             totalAllCash: summary.totalAllCash,
             eligibleCashPool: summary.eligibleCashPool,
             nonInvestableCash: summary.nonInvestableCash,

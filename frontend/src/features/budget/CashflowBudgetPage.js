@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Line, Doughnut } from 'react-chartjs-2';
+import { Line, Doughnut, Bar } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
   CategoryScale,
   LinearScale,
   PointElement,
   LineElement,
+  BarElement,
   ArcElement,
   Title,
   Tooltip,
@@ -18,8 +19,9 @@ import toast from 'react-hot-toast';
 import { useIncognito } from '../../hooks/useIncognito';
 import DataStatusIndicator from '../../components/ui/DataStatusIndicator';
 import BudgetAccountsTab from './BudgetAccountsTab';
+import BudgetOnboardingWizard from './BudgetOnboardingWizard';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler);
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Title, Tooltip, Legend, Filler);
 
 const MONTH_NAMES_SHORT = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 const MONTH_NAMES_FULL = ['Januari', 'Februari', 'Maart', 'April', 'Mei', 'Juni', 'Juli', 'Augustus', 'September', 'Oktober', 'November', 'December'];
@@ -143,22 +145,33 @@ function compute62DayHorizonForAccount({ accountId, startDateObj, currentBalance
     }
   });
 
-  // 62 dagen horizon als er terugkerende inkomsten zijn (voorkomt einde-horizon vervorming na loondag),
-  // en 31 dagen (1 maand) voor rekeningen zonder inkomsten (zoals spaarrekening met enkel uitgaande overschrijving)
-  // zodat die maandelijkse uitgaande post niet 2x dubbel geteld wordt!
+  // 62 dagen horizon voor minRequired als er terugkerende inkomsten zijn, en 31 dagen zonder inkomsten.
+  // We genereren altijd 62 dagen prognose zodat de gebruiker in de grafiek kan schakelen tussen 31d en 62d.
   const HORIZON = monthlyIncomeAvg > 0 ? 62 : 31;
+  const MAX_SIM_DAYS = 62;
   const rows = [];
-  for (let t = 0; t <= HORIZON; t++) {
+  const upcomingEvents = [];
+
+  for (let t = 0; t <= MAX_SIM_DAYS; t++) {
     const d = new Date(startDateObj.getFullYear(), startDateObj.getMonth(), startDateObj.getDate() + t);
     const matching = t === 0 ? [] : activeItems.filter(it => doesItemOccurOnDate(it, d));
 
     let expenses = 0;
     let income = 0;
+    let transferIn = 0;
+    let transferOut = 0;
     const labels = [];
+    const dateLabel = `${d.getDate()} ${MONTH_NAMES_SHORT[d.getMonth()]}`;
+
     matching.forEach(it => {
       const signed = getSignedEffectForAccount(it, accountId);
-      if (signed > 0) income += signed;
-      else expenses += signed;
+      if (it.item_type === 'TRANSFER') {
+        if (signed > 0) transferIn += signed;
+        else transferOut += signed;
+      } else {
+        if (signed > 0) income += signed;
+        else expenses += signed;
+      }
 
       const freqTag = it.frequency !== 'MONTHLY' ? ` [${FREQUENCY_LABELS[it.frequency]?.split(' ')[0]}]` : '';
       if (it.item_type === 'TRANSFER') {
@@ -169,22 +182,43 @@ function compute62DayHorizonForAccount({ accountId, startDateObj, currentBalance
       } else {
         labels.push(`${it.description}${freqTag}`);
       }
+
+      if (t >= 1 && t <= 30) {
+        upcomingEvents.push({
+          t,
+          item_id: it.item_id,
+          dayOfMonth: d.getDate(),
+          dateLabel,
+          description: it.description,
+          signed,
+          item_type: it.item_type,
+          source_account_name: it.source_account_name,
+          target_account_name: it.target_account_name,
+          frequency: it.frequency
+        });
+      }
     });
 
-    const netFlow = +(income + expenses).toFixed(2);
+    const netFlow = +(income + expenses + transferIn + transferOut).toFixed(2);
     const expectedBalance = t === 0
       ? +startBal.toFixed(2)
       : +(rows[t - 1].expectedBalance + netFlow).toFixed(2);
 
-    const dateLabel = `${d.getDate()} ${MONTH_NAMES_SHORT[d.getMonth()]}`;
     rows.push({
       t,
       dateObj: d,
       dateLabel,
       dayOfMonth: d.getDate(),
       periodLabel: t === 0 ? 'Vandaag (startpunt)' : labels.join(', '),
+      matchingItems: matching.map(it => ({
+        description: it.description,
+        signed: getSignedEffectForAccount(it, accountId),
+        item_type: it.item_type
+      })),
       expenses: +expenses.toFixed(2),
       income: +income.toFixed(2),
+      transferIn: +transferIn.toFixed(2),
+      transferOut: +transferOut.toFixed(2),
       netFlow,
       expectedBalance,
       minRequired: buf,
@@ -193,12 +227,15 @@ function compute62DayHorizonForAccount({ accountId, startDateObj, currentBalance
     });
   }
 
+  for (let t = MAX_SIM_DAYS; t > HORIZON; t--) {
+    rows[t].minRequired = +buf.toFixed(2);
+  }
   rows[HORIZON].minRequired = +buf.toFixed(2);
   for (let t = HORIZON - 1; t >= 0; t--) {
     rows[t].minRequired = +Math.max(buf, rows[t + 1].minRequired - rows[t + 1].netFlow).toFixed(2);
   }
 
-  for (let t = 0; t <= HORIZON; t++) {
+  for (let t = 0; t <= MAX_SIM_DAYS; t++) {
     rows[t].safeToSpend = +(rows[t].expectedBalance - rows[t].minRequired).toFixed(2);
     if (rows[t].expectedBalance < buf) {
       rows[t].status = 'Onder buffer!';
@@ -215,11 +252,18 @@ function compute62DayHorizonForAccount({ accountId, startDateObj, currentBalance
   visibleRows.forEach(r => {
     if (r.expectedBalance < lowestRow.expectedBalance) lowestRow = r;
   });
+  let lowestRow62 = rows[0];
+  rows.forEach(r => {
+    if (r.expectedBalance < lowestRow62.expectedBalance) lowestRow62 = r;
+  });
 
   return {
+    allRows: rows,
     visibleRows,
+    upcomingEvents,
     todayRow,
     lowestRow,
+    lowestRow62,
     monthlyIncomeAvg: +monthlyIncomeAvg.toFixed(2),
     monthlyExpenseAvg: +monthlyExpenseAvg.toFixed(2),
     monthlyNetCashflow: +(monthlyIncomeAvg - monthlyExpenseAvg).toFixed(2),
@@ -280,10 +324,13 @@ const CashflowBudgetPage = () => {
   // Detail subtab binnen opengeklikte rekening ('chart' | 'pattern' | 'forecast' | 'sharing')
   const [detailSubTab, setDetailSubTab] = useState('chart');
 
-  // Mobiele zijmenu drawer (zoals op Portfolio via ☰ in header) + Popups voor Saldo & Post toevoegen
+  // Mobiele zijmenu drawer (zoals op Portfolio via ☰ in header) + Popups voor Saldo, Post & Vergelijken
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [showBalanceModal, setShowBalanceModal] = useState(false);
   const [showAddItemModal, setShowAddItemModal] = useState(false);
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const [chartHorizonDays, setChartHorizonDays] = useState(31);
+  const [overviewFlowFilter, setOverviewFlowFilter] = useState('ALL');
 
   useEffect(() => {
     const handleToggleDrawer = () => setMobileDrawerOpen(prev => !prev);
@@ -309,10 +356,16 @@ const CashflowBudgetPage = () => {
   const [invitePartnerInput, setInvitePartnerInput] = useState('');
   const [invitingPartner, setInvitingPartner] = useState(false);
 
-  // UX: Vastgepinde / zichtbare hoofdrekeningen (overige rekeningen standaard dichtgeklapt)
+  const currentUserId = localStorage.getItem('userID') || '0';
+  const effectiveRole = localStorage.getItem('admin_preview_role') || localStorage.getItem('role') || 'starter';
+  const isBudgetOnlyUser = effectiveRole === 'budget_only';
+  const visibleStorageKey = `budget_visible_accounts_v1_${currentUserId}`;
+  const onboardingStorageKey = `budget_onboarding_dismissed_v1_${currentUserId}`;
+
+  // UX: Vastgepinde / zichtbare hoofdrekeningen (per gebruiker opgeslagen!)
   const [customVisibleIds, setCustomVisibleIds] = useState(() => {
     try {
-      const raw = localStorage.getItem('budget_visible_accounts_v1');
+      const raw = localStorage.getItem(visibleStorageKey);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed.map(Number) : null;
@@ -320,11 +373,9 @@ const CashflowBudgetPage = () => {
       return null;
     }
   });
-  const [showOtherAccounts, setShowOtherAccounts] = useState(false);
-  const [showAccountFilterBar, setShowAccountFilterBar] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     try {
-      return localStorage.getItem('budget_onboarding_dismissed_v1') === '1';
+      return localStorage.getItem(onboardingStorageKey) === '1';
     } catch {
       return false;
     }
@@ -448,18 +499,9 @@ const CashflowBudgetPage = () => {
       : [...currentIds, accountId];
     setCustomVisibleIds(nextIds);
     try {
-      localStorage.setItem('budget_visible_accounts_v1', JSON.stringify(nextIds));
+      localStorage.setItem(visibleStorageKey, JSON.stringify(nextIds));
     } catch {
       // negeer storage errors
-    }
-  };
-
-  const resetPinnedAccounts = () => {
-    setCustomVisibleIds(null);
-    try {
-      localStorage.removeItem('budget_visible_accounts_v1');
-    } catch {
-      // negeer
     }
   };
 
@@ -467,7 +509,7 @@ const CashflowBudgetPage = () => {
     setOnboardingDismissed(true);
     setShowGuideManually(false);
     try {
-      localStorage.setItem('budget_onboarding_dismissed_v1', '1');
+      localStorage.setItem(onboardingStorageKey, '1');
     } catch {
       // negeer
     }
@@ -476,10 +518,21 @@ const CashflowBudgetPage = () => {
   const showOnboardingCard = showGuideManually || (!onboardingDismissed && (accounts.length === 0 || items.length === 0));
 
   const overviewStats = useMemo(() => {
-    const totalCash = accounts.reduce((s, a) => s + Number(a.amount || 0), 0);
-    const totalBuffers = accounts.reduce((s, a) => s + Number(a.safety_buffer || 0), 0);
-    const totalMonthlyReserve = accountModels.reduce((s, m) => s + Number(m.model.nonMonthlyReservePerMonth || 0), 0);
-    const totalSafeToday = accountModels.reduce((s, m) => s + Math.max(0, Number(m.model.todayRow?.safeToSpend || 0)), 0);
+    const totalCash = +(accountModels.reduce((s, m) => s + Number(m.effBalance || 0), 0)).toFixed(2);
+    const totalBuffers = +(accountModels.reduce((s, m) => s + Number(m.effBuffer || 0), 0)).toFixed(2);
+    const totalMinRequiredAll = +(accountModels.reduce((s, m) => s + Number(m.model.todayRow?.minRequired || 0), 0)).toFixed(2);
+    const totalMonthlyReserve = +(accountModels.reduce((s, m) => s + Number(m.model.nonMonthlyReservePerMonth || 0), 0)).toFixed(2);
+
+    // Nieuwe rekenregel 1: Vrij besteedbaar over ALLE rekeningen = SUM(saldo) - SUM(nuMinNodig)
+    const totalFreeToSpend = +(totalCash - totalMinRequiredAll).toFixed(2);
+
+    // Nieuwe rekenregel 2: Belegbaar overschot = SUM(belegbaar.saldo) - SUM(belegbaar.nuMinNodig)
+    const investableModels = accountModels.filter(m => Boolean(m.account.include_in_investable));
+    const investableSaldoSum = investableModels.reduce((s, m) => s + Number(m.effBalance || 0), 0);
+    const investableMinReqSum = investableModels.reduce((s, m) => s + Number(m.model.todayRow?.minRequired || 0), 0);
+    const investableOverschotRaw = +(investableSaldoSum - investableMinReqSum).toFixed(2);
+    const investableOverschot = Math.max(0, investableOverschotRaw);
+    const investableShortfall = Math.max(0, +(-investableOverschotRaw).toFixed(2));
 
     let slices = [];
     if (overviewGroupBy === 'account') {
@@ -510,8 +563,153 @@ const CashflowBudgetPage = () => {
       slices = Object.values(byPurpose).filter(s => s.value > 0).sort((a, b) => b.value - a.value);
     }
 
-    return { totalCash, totalBuffers, totalMonthlyReserve, totalSafeToday, slices };
+    return {
+      totalCash,
+      totalBuffers,
+      totalMinRequiredAll,
+      totalMonthlyReserve,
+      totalFreeToSpend,
+      investableOverschotRaw,
+      investableOverschot,
+      investableShortfall,
+      slices
+    };
   }, [accounts, accountModels, overviewGroupBy]);
+
+  // Overzicht grafiek 1: Inkomsten vs. Uitgaven (30d) — gegroepeerd staafdiagram (zonder interne overboekingen als inkomst/uitgave!)
+  const overviewIncomeExpenseStats = useMemo(() => {
+    const labels = [];
+    const incomeSeries = [];
+    const expenseSeries = [];
+    let totalIncome = 0;
+    let totalExpense = 0;
+    let totalTransfers = 0;
+
+    const filterAccId = overviewFlowFilter === 'ALL' ? null : Number(overviewFlowFilter);
+    const activeItems = (items || []).filter(it => it.is_active && Number(it.amount) > 0);
+
+    for (let t = 1; t <= 30; t++) {
+      const d = new Date(startDateObj.getFullYear(), startDateObj.getMonth(), startDateObj.getDate() + t);
+      labels.push(`${d.getDate()}`);
+      let dayInc = 0;
+      let dayExp = 0;
+
+      activeItems.forEach(it => {
+        if (!doesItemOccurOnDate(it, d)) return;
+        // Interne overdrachten tussen eigen rekeningen zijn NOOIT een inkomst of uitgave
+        if (it.item_type === 'TRANSFER') {
+          if (filterAccId !== null) {
+            const signed = getSignedEffectForAccount(it, filterAccId);
+            if (signed !== 0) totalTransfers += Math.abs(signed);
+          }
+          return;
+        }
+        if (filterAccId === null) {
+          const amt = Math.abs(Number(it.amount || 0));
+          if (it.item_type === 'INCOME') dayInc += amt;
+          else dayExp += amt;
+        } else {
+          const signed = getSignedEffectForAccount(it, filterAccId);
+          if (signed > 0) dayInc += signed;
+          else if (signed < 0) dayExp += Math.abs(signed);
+        }
+      });
+
+      totalIncome += dayInc;
+      totalExpense += dayExp;
+      incomeSeries.push(+dayInc.toFixed(2));
+      expenseSeries.push(+dayExp.toFixed(2));
+    }
+
+    return {
+      totalIncome: +totalIncome.toFixed(2),
+      totalExpense: +totalExpense.toFixed(2),
+      totalTransfers: +totalTransfers.toFixed(2),
+      chartData: {
+        labels,
+        datasets: [
+          {
+            label: 'Inkomsten',
+            data: incomeSeries,
+            backgroundColor: '#10B981',
+            borderRadius: 4,
+            barPercentage: 0.85,
+            categoryPercentage: 0.78
+          },
+          {
+            label: 'Uitgaven',
+            data: expenseSeries,
+            backgroundColor: '#F87171',
+            borderRadius: 4,
+            barPercentage: 0.85,
+            categoryPercentage: 0.78
+          }
+        ]
+      }
+    };
+  }, [items, overviewFlowFilter, startDateObj]);
+
+  // Overzicht grafiek 2: Totale Cashflow-prognose (30d) vs. totale Veiligheidsbuffer
+  // Interne overdrachten (TRANSFER) tussen eigen rekeningen worden bewust uitgesloten zodat ze NOOIT het totale vermogen kunstmatig verhogen of verlagen.
+  const overviewForecastStats = useMemo(() => {
+    const labels = [];
+    const totals = [];
+    let minBal = Infinity;
+    let runningTotal = overviewStats.totalCash;
+    const externalItems = (items || []).filter(
+      it => it.is_active && Number(it.amount) > 0 && it.item_type !== 'TRANSFER'
+    );
+
+    for (let t = 0; t <= 30; t++) {
+      const d = new Date(startDateObj.getFullYear(), startDateObj.getMonth(), startDateObj.getDate() + t);
+      labels.push(`${d.getDate()} ${MONTH_NAMES_SHORT[d.getMonth()]}`);
+
+      if (t > 0) {
+        externalItems.forEach(it => {
+          if (!doesItemOccurOnDate(it, d)) return;
+          const amt = Math.abs(Number(it.amount || 0));
+          runningTotal += it.item_type === 'INCOME' ? amt : -amt;
+        });
+      }
+
+      const rounded = +runningTotal.toFixed(2);
+      totals.push(rounded);
+      if (rounded < minBal) minBal = rounded;
+    }
+
+    const totalBuf = overviewStats.totalBuffers;
+    const isSafe = minBal >= totalBuf;
+
+    return {
+      isSafe,
+      minBal: minBal === Infinity ? 0 : minBal,
+      chartData: {
+        labels,
+        datasets: [
+          {
+            label: 'Verwacht Totaal Saldo (€)',
+            data: totals,
+            borderColor: '#2563EB',
+            backgroundColor: 'rgba(37, 99, 235, 0.10)',
+            borderWidth: 2.5,
+            pointRadius: 0,
+            pointHoverRadius: 4,
+            tension: 0.3,
+            fill: true
+          },
+          {
+            label: `Veiligheidsbuffer (${formatEur(totalBuf)})`,
+            data: labels.map(() => totalBuf),
+            borderColor: '#F59E0B',
+            borderWidth: 1.8,
+            borderDash: [5, 4],
+            pointRadius: 0,
+            fill: false
+          }
+        ]
+      }
+    };
+  }, [items, overviewStats.totalCash, overviewStats.totalBuffers, startDateObj]);
 
   const overviewDonutData = useMemo(() => ({
     labels: overviewStats.slices.map(s => {
@@ -593,6 +791,7 @@ const CashflowBudgetPage = () => {
       setNewAmount('');
       setShowAddItemModal(false);
       toast.success(newType === 'TRANSFER' ? 'Overschrijving tussen beide rekeningen toegevoegd!' : 'Vaste post toegevoegd!');
+      window.dispatchEvent(new Event('balanceUpdated'));
       await fetchCashflowData();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Kon post niet toevoegen.');
@@ -604,6 +803,7 @@ const CashflowBudgetPage = () => {
   const handleToggleActive = async (item) => {
     try {
       await http.put(`/cashflow/items/${item.item_id}`, { ...item, is_active: !item.is_active });
+      window.dispatchEvent(new Event('balanceUpdated'));
       await fetchCashflowData();
     } catch {
       toast.error('Kon status niet wijzigen.');
@@ -621,6 +821,7 @@ const CashflowBudgetPage = () => {
       });
       setEditingItemId(null);
       toast.success('Post bijgewerkt op alle gekoppelde rekeningen!');
+      window.dispatchEvent(new Event('balanceUpdated'));
       await fetchCashflowData();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Kon post niet bijwerken.');
@@ -631,6 +832,7 @@ const CashflowBudgetPage = () => {
     try {
       await http.delete(`/cashflow/items/${itemId}`);
       toast.success('Post verwijderd.');
+      window.dispatchEvent(new Event('balanceUpdated'));
       await fetchCashflowData();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Kon post niet verwijderen.');
@@ -676,49 +878,228 @@ const CashflowBudgetPage = () => {
     }
   };
 
-  const detailChartData = useMemo(() => {
+  const detailChartBundle = useMemo(() => {
     if (!selectedAccountModel) return null;
-    const rows = selectedAccountModel.model.visibleRows;
-    return {
-      labels: rows.map(r => (r.t === 0 ? `Vandaag (${r.dateLabel})` : r.dateLabel)),
-      datasets: [
-        {
-          label: 'Verwacht Saldo (€)',
-          data: rows.map(r => r.expectedBalance),
-          borderColor: '#2563EB',
-          backgroundColor: 'rgba(37, 99, 235, 0.10)',
-          borderWidth: 2.5,
-          pointRadius: 2.5,
-          tension: 0.25,
-          fill: true
-        },
-        {
-          label: 'Min. Benodigd Saldo (incl. buffer)',
-          data: rows.map(r => r.minRequired),
-          borderColor: '#F59E0B',
-          borderWidth: 2,
-          borderDash: [6, 4],
-          pointRadius: 0,
-          tension: 0.15,
-          fill: false
-        },
-        {
-          label: 'Vaste Veiligheidsbuffer (€)',
-          data: rows.map(() => Math.max(0, selectedAccountModel.effBuffer)),
-          borderColor: '#EF4444',
-          borderWidth: 1.5,
-          borderDash: [3, 3],
-          pointRadius: 0,
-          fill: false
-        }
-      ]
+    const rows = chartHorizonDays === 62
+      ? (selectedAccountModel.model.allRows || selectedAccountModel.model.visibleRows)
+      : selectedAccountModel.model.visibleRows;
+
+    // 1. Vind de laagste dip
+    let lowestIdx = 0;
+    rows.forEach((r, idx) => {
+      if (r.expectedBalance < rows[lowestIdx].expectedBalance) lowestIdx = idx;
+    });
+
+    // 2. Verzamel ALLE dagen met een geplande post (inkomst, uitgave of interne overboeking ⇄)
+    const callouts = [];
+    if (lowestIdx > 0 || rows[lowestIdx].expectedBalance < selectedAccountModel.effBalance) {
+      callouts.push({
+        idx: lowestIdx,
+        priority: 1000000,
+        kind: 'dip',
+        title: 'Laagste dip',
+        sub: `${formatEur(rows[lowestIdx].expectedBalance)} (${rows[lowestIdx].dateLabel})`,
+        bg: '#0F172A',
+        border: '#0F172A',
+        text: '#FFFFFF',
+        subText: '#CBD5E1',
+        dot: '#F59E0B'
+      });
+    }
+
+    rows.forEach((r, idx) => {
+      if (idx === 0) return;
+      const itemsOnDay = r.matchingItems || [];
+      if (itemsOnDay.length === 0) return;
+
+      const hasRealInc = r.income > 0;
+      const hasRealExp = Math.abs(r.expenses) > 0;
+      const hasTransfer = Math.abs((r.transferIn || 0) + (r.transferOut || 0)) > 0;
+
+      // Bepaal dominante kleur/type voor deze dag
+      const mainItem = [...itemsOnDay].sort((a, b) => Math.abs(b.signed) - Math.abs(a.signed))[0];
+      const extraCount = itemsOnDay.length > 1 ? ` +${itemsOnDay.length - 1}` : '';
+      const shortName = `${(mainItem?.description || '').slice(0, 14)}${(mainItem?.description || '').length > 14 ? '…' : ''}${extraCount}`;
+
+      let kind = 'expense';
+      let bg = '#FFF1F2';
+      let border = '#FDA4AF';
+      let text = '#BE123C';
+      let subText = '#881337';
+      let dot = '#F43F5E';
+      let title = `${r.netFlow >= 0 ? '+' : '-'} ${formatEur(Math.abs(r.netFlow))}`;
+
+      if (!hasRealInc && !hasRealExp && hasTransfer) {
+        kind = 'transfer';
+        bg = '#EFF6FF';
+        border = '#93C5FD';
+        text = '#1D4ED8';
+        subText = '#1E40AF';
+        dot = '#2563EB';
+        title = `⇄ ${r.netFlow >= 0 ? '+' : '-'} ${formatEur(Math.abs(r.netFlow))}`;
+      } else if (r.netFlow >= 0) {
+        kind = 'income';
+        bg = '#ECFDF5';
+        border = '#6EE7B7';
+        text = '#047857';
+        subText = '#065F46';
+        dot = '#10B981';
+      }
+
+      if (idx !== lowestIdx) {
+        callouts.push({
+          idx,
+          priority: Math.abs(r.netFlow),
+          kind,
+          title,
+          sub: `${shortName} (${r.dateLabel})`,
+          bg,
+          border,
+          text,
+          subText,
+          dot
+        });
+      }
+    });
+
+    // Elke dag met een geplande post krijgt een duidelijke gekleurde punt op de grafiek!
+    const dotByIdx = new Map();
+    callouts.forEach(c => dotByIdx.set(c.idx, c.dot));
+
+    const pointRadii = rows.map((_, idx) => (dotByIdx.has(idx) ? 4.5 : 0));
+    const pointColors = rows.map((_, idx) => dotByIdx.get(idx) || '#2563EB');
+
+    // Sorteer op belangrijkheid zodat bij eventuele overlap de belangrijkste badges altijd zichtbaar blijven,
+    // en plaats overige badges slim boven of onder de lijn zonder overlap!
+    const sortedCallouts = [...callouts].sort((a, b) => b.priority - a.priority);
+
+    const calloutPlugin = {
+      id: 'cashflowCalloutBadges',
+      afterDatasetsDraw(chart) {
+        if (isIncognito || sortedCallouts.length === 0) return;
+        const { ctx, chartArea } = chart;
+        const meta = chart.getDatasetMeta(0);
+        if (!meta || !meta.data) return;
+
+        ctx.save();
+        const placedBoxes = [];
+
+        const overlaps = (box) => placedBoxes.some(b => !(
+          box.x + box.w + 4 < b.x ||
+          box.x > b.x + b.w + 4 ||
+          box.y + box.h + 4 < b.y ||
+          box.y > b.y + b.h + 4
+        ));
+
+        sortedCallouts.forEach(c => {
+          const pt = meta.data[c.idx];
+          if (!pt) return;
+          const x = pt.x;
+          const y = pt.y;
+
+          ctx.font = '700 10px Inter, system-ui, sans-serif';
+          const w1 = ctx.measureText(c.title).width;
+          ctx.font = '500 9px Inter, system-ui, sans-serif';
+          const w2 = ctx.measureText(c.sub).width;
+          const boxW = Math.max(w1, w2) + 16;
+          const boxH = 28;
+
+          let bx = x - boxW / 2;
+          if (bx < chartArea.left + 2) bx = chartArea.left + 2;
+          if (bx + boxW > chartArea.right - 2) bx = chartArea.right - boxW - 2;
+
+          // Probeer eerst boven de punt, dan onder de punt, dan iets hoger/lager
+          const candidateYs = [
+            y - boxH - 10,
+            y + 10,
+            y - boxH - 42,
+            y + 42
+          ];
+
+          let chosenY = null;
+          for (const cy of candidateYs) {
+            if (cy < chartArea.top - 22 || cy + boxH > chartArea.bottom + 4) continue;
+            if (!overlaps({ x: bx, y: cy, w: boxW, h: boxH })) {
+              chosenY = cy;
+              break;
+            }
+          }
+
+          if (chosenY === null) return; // voorkom overlap op smalle schermen (hover toont altijd alles)
+          placedBoxes.push({ x: bx, y: chosenY, w: boxW, h: boxH });
+
+          // Subtiele verbindingslijn naar de punt
+          ctx.strokeStyle = c.border;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(bx + boxW / 2, chosenY < y ? chosenY + boxH : chosenY);
+          ctx.stroke();
+
+          ctx.fillStyle = c.bg;
+          ctx.strokeStyle = c.border;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (ctx.roundRect) {
+            ctx.roundRect(bx, chosenY, boxW, boxH, 7);
+          } else {
+            ctx.rect(bx, chosenY, boxW, boxH);
+          }
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.font = '700 10px Inter, system-ui, sans-serif';
+          ctx.fillStyle = c.text;
+          ctx.fillText(c.title, bx + boxW / 2, chosenY + 3.5);
+
+          ctx.font = '500 8.5px Inter, system-ui, sans-serif';
+          ctx.fillStyle = c.subText;
+          ctx.fillText(c.sub, bx + boxW / 2, chosenY + 15);
+        });
+        ctx.restore();
+      }
     };
-  }, [selectedAccountModel]);
+
+    return {
+      rows,
+      calloutPlugin,
+      chartData: {
+        labels: rows.map(r => r.dateLabel),
+        datasets: [
+          {
+            label: 'Verwacht Saldo (€)',
+            data: rows.map(r => r.expectedBalance),
+            borderColor: '#2563EB',
+            backgroundColor: 'rgba(37, 99, 235, 0.10)',
+            borderWidth: 2.5,
+            pointRadius: pointRadii,
+            pointHoverRadius: 6,
+            pointBackgroundColor: pointColors,
+            pointBorderColor: '#FFFFFF',
+            pointBorderWidth: 1.5,
+            tension: 0.28,
+            fill: true
+          },
+          {
+            label: `Veiligheidsbuffer (${formatEur(selectedAccountModel.effBuffer)})`,
+            data: rows.map(() => Math.max(0, selectedAccountModel.effBuffer)),
+            borderColor: '#F59E0B',
+            borderWidth: 1.8,
+            borderDash: [5, 4],
+            pointRadius: 0,
+            fill: false
+          }
+        ]
+      }
+    };
+  }, [selectedAccountModel, chartHorizonDays, isIncognito]);
 
   const BUDGET_TABS = [
     { id: 'overview', label: 'Overzicht', icon: 'ph-chart-pie-slice', badge: null },
     { id: 'cashflow', label: 'Cashflow (62d)', icon: 'ph-wave-sine', badge: null },
-    { id: 'accounts', label: 'Rekeningen & Buffers', icon: 'ph-bank', badge: accounts.length }
+    { id: 'accounts', label: 'Rekeningen', icon: 'ph-bank', badge: accounts.length }
   ];
 
   if (loading) {
@@ -733,8 +1114,8 @@ const CashflowBudgetPage = () => {
   return (
     <div className="font-sans text-gray-900 w-full">
       <div className="flex flex-col md:flex-row items-start gap-4 lg:gap-5 w-full -mt-1">
-        {/* Linkse Zijkolom (Desktop) */}
-        <aside className="hidden md:flex flex-col w-52 lg:w-56 shrink-0 sticky top-14 h-[calc(100vh-4.8rem)] max-h-[calc(100vh-4.8rem)] justify-between -ml-1 lg:-ml-2 pb-1">
+        {/* Linkse Zijkolom (Desktop) — past altijd volledig binnen de zichtbare hoogte incl. eventuele bovenbalk */}
+        <aside className="hidden md:flex flex-col w-52 lg:w-56 shrink-0 sticky top-2 h-[calc(100vh-7.5rem)] max-h-[calc(100vh-7.5rem)] justify-between -ml-1 lg:-ml-2 pb-1">
           <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-0.5 pr-1">
             <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-gray-400">
               Budget &amp; Rekeningen
@@ -771,16 +1152,18 @@ const CashflowBudgetPage = () => {
           <div className="shrink-0 mt-auto pt-2 border-t border-gray-200/80 space-y-1.5 pb-1">
             <button
               type="button"
-              onClick={() => setShowGuideManually(prev => !prev)}
+              onClick={() => setShowGuideManually(true)}
               className="w-full px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-gray-500 hover:text-blue-700 hover:bg-blue-50/70 transition-colors flex items-center gap-2"
             >
               <i className="ph-bold ph-question text-sm"></i>
-              <span>{showGuideManually ? 'Uitleg verbergen' : 'Hoe werkt Budget?'}</span>
+              <span>Hoe werkt Budget?</span>
             </button>
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
-              <DataStatusIndicator />
-            </div>
+            {!isBudgetOnlyUser && (
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
+                <DataStatusIndicator />
+              </div>
+            )}
           </div>
         </aside>
 
@@ -833,22 +1216,24 @@ const CashflowBudgetPage = () => {
                 })}
               </div>
 
-              <div className="mt-4 pt-3 border-t border-gray-100 space-y-2 shrink-0">
+              <div className="mt-auto pt-3 border-t border-gray-100 space-y-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
-                    setShowGuideManually(prev => !prev);
+                    setShowGuideManually(true);
                     setMobileDrawerOpen(false);
                   }}
                   className="w-full px-3 py-2 rounded-xl text-xs font-bold text-gray-600 hover:text-blue-700 hover:bg-blue-50/70 transition-colors flex items-center gap-2"
                 >
                   <i className="ph-bold ph-question text-base"></i>
-                  <span>{showGuideManually ? 'Uitleg verbergen' : 'Hoe werkt Budget?'}</span>
+                  <span>Hoe werkt Budget?</span>
                 </button>
-                <div className="flex items-center justify-between px-1 pt-2 border-t border-gray-100">
-                  <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
-                  <DataStatusIndicator />
-                </div>
+                {!isBudgetOnlyUser && (
+                  <div className="flex items-center justify-between px-1 pt-2 border-t border-gray-100">
+                    <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
+                    <DataStatusIndicator />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -954,129 +1339,90 @@ const CashflowBudgetPage = () => {
             </div>
           )}
 
-          {/* Stappenplan 1 → 2 → 3 voor nieuwe gebruikers (of via 'Hoe werkt Budget?') */}
-          {showOnboardingCard && (
-            <div className="bg-gradient-to-br from-blue-50 via-white to-indigo-50/70 rounded-2xl p-4 sm:p-5 border-2 border-blue-200/80 shadow-2xs space-y-3.5 text-xs">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm sm:text-base font-black text-blue-950 flex items-center gap-2">
-                    <span>🧭</span>
-                    <span>In 3 stappen grip op je vaste kosten &amp; vrij besteedbaar budget</span>
-                  </h2>
-                  <p className="text-blue-800/90 mt-0.5">
-                    Zo weet je elke dag precies hoeveel je veilig kunt uitgeven zonder ooit verrast te worden door rekeningen.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={dismissOnboarding}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-blue-700 hover:bg-blue-100 shrink-0"
-                >
-                  Verbergen ✕
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className={`p-3.5 rounded-xl border ${accounts.length > 0 ? 'bg-emerald-50/60 border-emerald-200' : 'bg-white border-blue-200'}`}>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-black text-gray-900">1. Rekeningen &amp; Buffers</span>
-                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${accounts.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
-                      {accounts.length > 0 ? '✓ Klaar' : 'Start hier'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
-                    Voeg je zicht-, spaar- en brokerrekeningen toe en stel per rekening je gewenste minimumbuffer in.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab('accounts')}
-                    className="text-[11px] font-extrabold text-blue-700 hover:underline"
-                  >
-                    Naar Rekeningen &amp; Buffers →
-                  </button>
-                </div>
-
-                <div className={`p-3.5 rounded-xl border ${items.length > 0 ? 'bg-emerald-50/60 border-emerald-200' : 'bg-white border-blue-200'}`}>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-black text-gray-900">2. Vaste kosten &amp; loon</span>
-                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${items.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                      {items.length > 0 ? `✓ ${items.length} posten` : 'Volgende stap'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
-                    Vul je terugkerende inkomsten, vaste lasten en overschrijvingen (ook kwartaal/jaar) in op de Cashflow-tab.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectTab('cashflow')}
-                    className="text-[11px] font-extrabold text-blue-700 hover:underline"
-                  >
-                    Naar Cashflow →
-                  </button>
-                </div>
-
-                <div className={`p-3.5 rounded-xl border ${accounts.length > 0 && items.length > 0 ? 'bg-emerald-50/60 border-emerald-200' : 'bg-white border-blue-200'}`}>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-black text-gray-900">3. Veilig besteden</span>
-                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${accounts.length > 0 && items.length > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-700'}`}>
-                      {accounts.length > 0 && items.length > 0 ? '✓ Actief' : 'Automatisch'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-gray-600 leading-relaxed">
-                    De app kijkt automatisch vooruit en toont precies hoeveel je vandaag vrij kunt uitgeven — en herinnert je wanneer je saldo best gecontroleerd wordt.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ==================== TAB 1: OVERZICHT (COMMON - COMPACT) ==================== */}
+          {/* ==================== TAB 1: OVERZICHT (MOCKUP 1) ==================== */}
           {activeTab === 'overview' && (
-            <div className="space-y-3.5">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                <div className="bg-white rounded-2xl p-3 sm:p-4 border border-gray-200 shadow-2xs">
-                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-gray-400 block truncate">Totaal Cash</span>
-                  <span className="text-lg sm:text-2xl font-black text-gray-900 privacy-blur block mt-0.5 truncate">
+            <div className="space-y-4">
+              {/* Top KPI-rij (4 kaarten met consistente terminologie) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-gray-200 shadow-2xs">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-gray-400 block truncate">
+                    Totaal Cash
+                  </span>
+                  <span className="text-lg sm:text-2xl font-black text-gray-900 privacy-blur block mt-1 truncate">
                     {isIncognito ? '€ •••••' : formatEur(overviewStats.totalCash)}
                   </span>
-                  <span className="text-[10px] sm:text-[11px] text-gray-500">{accounts.length} rekeningen</span>
+                  <span className="text-[11px] text-gray-500 mt-0.5 block">{accounts.length} rekeningen</span>
                 </div>
 
-                <div className="bg-white rounded-2xl p-3 sm:p-4 border border-gray-200 shadow-2xs">
-                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-gray-400 block truncate">Veiligheidsbuffers</span>
-                  <span className="text-lg sm:text-2xl font-black text-amber-700 privacy-blur block mt-0.5 truncate">
+                <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-gray-200 shadow-2xs">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-gray-400 block truncate">
+                    Veiligheidsbuffers
+                  </span>
+                  <span className="text-lg sm:text-2xl font-black text-amber-700 privacy-blur block mt-1 truncate">
                     {isIncognito ? '€ •••••' : formatEur(overviewStats.totalBuffers)}
                   </span>
-                  <span className="text-[10px] sm:text-[11px] text-gray-500">Min. gereserveerd</span>
+                  <span className="text-[11px] text-gray-500 mt-0.5 block">Min. gereserveerd</span>
                 </div>
 
-                <div className="bg-white rounded-2xl p-3 sm:p-4 border border-emerald-200 bg-emerald-50/40 shadow-2xs">
-                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-emerald-800 inline-flex items-center">
-                    Vrij Vandaag
-                    <InfoTooltip text="Cashflow-ruimte: hoeveel je vandaag op alle rekeningen samen veilig kunt uitgeven zonder onder je buffers te zakken door komende vaste kosten. (Anders dan 'Belegbaar Cash', dat enkel kijkt naar rekeningen die je voor beleggen hebt aangevinkt.)" />
+                <div className={`bg-white rounded-2xl p-3.5 sm:p-4 border shadow-2xs ${
+                  overviewStats.totalFreeToSpend >= 0
+                    ? 'border-emerald-200 bg-emerald-50/30'
+                    : 'border-rose-200 bg-rose-50/30'
+                }`}>
+                  <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider inline-flex items-center ${
+                    overviewStats.totalFreeToSpend >= 0 ? 'text-emerald-800' : 'text-rose-800'
+                  }`}>
+                    Vrij Besteedbaar
+                    <InfoTooltip text="Totaal saldo van alle rekeningen minus wat vandaag minimaal nodig is voor buffers en komende vaste kosten (SUM(saldo) − SUM(min. nodig))." />
                   </span>
-                  <span className="text-lg sm:text-2xl font-black text-emerald-700 privacy-blur block mt-0.5 truncate">
-                    {isIncognito ? '€ •••••' : formatEur(overviewStats.totalSafeToday)}
+                  <span className={`text-lg sm:text-2xl font-black privacy-blur block mt-1 truncate ${
+                    overviewStats.totalFreeToSpend >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                  }`}>
+                    {isIncognito ? '€ •••••' : formatEur(overviewStats.totalFreeToSpend)}
                   </span>
-                  <span className="text-[10px] sm:text-[11px] text-emerald-800">Boven vaste lasten</span>
+                  <span className={`text-[11px] mt-0.5 block ${
+                    overviewStats.totalFreeToSpend >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                  }`}>
+                    {overviewStats.totalFreeToSpend >= 0 ? 'Boven vaste lasten' : 'Tekort t.o.v. min. nodig'}
+                  </span>
                 </div>
 
-                <div className="bg-white rounded-2xl p-3 sm:p-4 border border-purple-200 bg-purple-50/40 shadow-2xs">
-                  <span className="text-[10px] sm:text-[11px] font-bold uppercase text-purple-800 inline-flex items-center">
-                    Kwartaal/Jaar
-                    <InfoTooltip text="Het gemiddelde maandbedrag dat je best opzij houdt voor niet-maandelijkse kosten (zoals verzekeringen of belastingen)." />
+                <div className={`bg-white rounded-2xl p-3.5 sm:p-4 border shadow-2xs ${
+                  overviewStats.investableShortfall > 0
+                    ? 'border-amber-200 bg-amber-50/30'
+                    : 'border-indigo-200 bg-indigo-50/30'
+                }`}>
+                  <span className={`text-[10px] sm:text-[11px] font-bold uppercase tracking-wider inline-flex items-center ${
+                    overviewStats.investableShortfall > 0 ? 'text-amber-800' : 'text-indigo-800'
+                  }`}>
+                    Belegbaar Overschot
+                    <InfoTooltip text={
+                      overviewStats.investableShortfall > 0
+                        ? `Enkel rekeningen gemarkeerd als 'Belegbaar'. Er is eerst een tekort van ${formatEur(overviewStats.investableShortfall)} op buffers/vaste lasten aan te vullen voordat er extra belegd kan worden.`
+                        : "Enkel rekeningen gemarkeerd als 'Beschikbaar om te beleggen': totaal saldo minus buffers en komende vaste lasten. 100% synchroon met BELEGBAAR CASH in de header."
+                    } />
                   </span>
-                  <span className="text-lg sm:text-2xl font-black text-purple-800 privacy-blur block mt-0.5 truncate">
-                    {isIncognito ? '€ •••' : `${formatEur(overviewStats.totalMonthlyReserve)}/mnd`}
+                  <span className={`text-lg sm:text-2xl font-black privacy-blur block mt-1 truncate ${
+                    overviewStats.investableShortfall > 0 ? 'text-amber-700' : 'text-indigo-700'
+                  }`}>
+                    {isIncognito ? '€ •••••' : formatEur(overviewStats.investableOverschot)}
                   </span>
-                  <span className="text-[10px] sm:text-[11px] text-purple-700">Reservering/mnd</span>
+                  <span className={`text-[11px] mt-0.5 block truncate ${
+                    overviewStats.investableShortfall > 0 ? 'text-amber-700 font-semibold' : 'text-indigo-700'
+                  }`}>
+                    {overviewStats.investableShortfall > 0
+                      ? `Eerst ${formatEur(overviewStats.investableShortfall)} aanvullen`
+                      : 'Klaar voor Portfolio'}
+                  </span>
                 </div>
               </div>
 
-              <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-gray-200 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+              {/* Verdeling Totale Cash met totaal gecentreerd in het midden van de donut */}
+              <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-200 shadow-2xs space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
                   <div>
                     <h2 className="text-sm sm:text-base font-black text-gray-900">Verdeling Totale Cash</h2>
-                    <p className="text-[11px] text-gray-500 hidden sm:block">Tik op een rekening om direct naar de cashflow te gaan.</p>
+                    <p className="text-[11px] text-gray-500">Tik op een rekening om direct naar de cashflow te gaan.</p>
                   </div>
                   <div className="inline-flex rounded-xl p-0.5 bg-slate-100 text-[11px] font-bold">
                     <button
@@ -1096,31 +1442,42 @@ const CashflowBudgetPage = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-                  <div className="lg:col-span-4 h-44 sm:h-52 flex items-center justify-center">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+                  <div className="lg:col-span-4 h-48 sm:h-52 relative flex items-center justify-center">
                     {overviewStats.slices.length > 0 ? (
-                      <Doughnut
-                        data={overviewDonutData}
-                        options={{
-                          responsive: true,
-                          maintainAspectRatio: false,
-                          cutout: '70%',
-                          plugins: {
-                            legend: { display: false },
-                            tooltip: {
-                              callbacks: {
-                                label: (ctx) => ` ${ctx.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`
+                      <>
+                        <Doughnut
+                          data={overviewDonutData}
+                          options={{
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            cutout: '72%',
+                            plugins: {
+                              legend: { display: false },
+                              tooltip: {
+                                callbacks: {
+                                  label: (ctx) => ` ${ctx.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`
+                                }
                               }
                             }
-                          }
-                        }}
-                      />
+                          }}
+                        />
+                        {/* Gecentreerd totaalbedrag in het witte midden van de donut */}
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+                          <span className="text-base sm:text-lg font-black text-gray-900 privacy-blur leading-tight">
+                            {isIncognito ? '€ ••••' : formatEur(overviewStats.totalCash)}
+                          </span>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mt-0.5">
+                            Totaal
+                          </span>
+                        </div>
+                      </>
                     ) : (
                       <span className="text-xs text-gray-400 font-semibold">Nog geen cashrekeningen met saldo &gt; € 0</span>
                     )}
                   </div>
 
-                  <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {overviewStats.slices.map(s => {
                       const pct = overviewStats.totalCash > 0 ? (s.value / overviewStats.totalCash) * 100 : 0;
                       return (
@@ -1132,11 +1489,11 @@ const CashflowBudgetPage = () => {
                               handleSelectTab('cashflow');
                             }
                           }}
-                          className={`flex items-center justify-between px-2.5 py-2 rounded-xl border border-gray-100 hover:bg-slate-50 transition-colors ${
+                          className={`flex items-center justify-between px-3 py-2.5 rounded-xl border border-gray-100 hover:bg-slate-50 transition-colors ${
                             overviewGroupBy === 'account' ? 'cursor-pointer' : ''
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0">
                             <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }}></span>
                             <div className="min-w-0">
                               <div className="text-xs font-black text-gray-900 truncate">{s.label}</div>
@@ -1147,7 +1504,7 @@ const CashflowBudgetPage = () => {
                             <div className="text-xs font-black text-gray-900 privacy-blur">
                               {isIncognito ? '€ •••' : formatEur(s.value)}
                             </div>
-                            <div className="text-[10px] font-bold text-gray-500">{pct.toFixed(1)}%</div>
+                            <div className="text-[10px] font-bold text-gray-400">{pct.toFixed(1)}%</div>
                           </div>
                         </div>
                       );
@@ -1155,12 +1512,128 @@ const CashflowBudgetPage = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Nieuwe 2-koloms grafiekrij onderaan: Inkomsten vs. Uitgaven (30d) + Cashflow-prognose (30d) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* Links: Inkomsten vs. Uitgaven (30d) — gegroepeerd staafdiagram */}
+                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-200 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-gray-900">Inkomsten vs. Uitgaven (30d)</h3>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-black privacy-blur">
+                          Inkomsten {isIncognito ? '€ •••' : formatEur(overviewIncomeExpenseStats.totalIncome)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-black privacy-blur">
+                          Uitgaven {isIncognito ? '€ •••' : formatEur(overviewIncomeExpenseStats.totalExpense)}
+                        </span>
+                        {overviewIncomeExpenseStats.totalTransfers > 0 && (
+                          <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-black privacy-blur" title="Interne overboekingen tussen eigen rekeningen tellen niet mee als inkomst of uitgave">
+                            ⇄ Overboekingen {isIncognito ? '€ •••' : formatEur(overviewIncomeExpenseStats.totalTransfers)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <select
+                      value={overviewFlowFilter}
+                      onChange={(e) => setOverviewFlowFilter(e.target.value)}
+                      className="px-2.5 py-1.5 bg-slate-50 border border-gray-200 rounded-xl text-xs font-bold text-gray-700 outline-none"
+                    >
+                      <option value="ALL">Alle rekeningen</option>
+                      {accounts.map(a => (
+                        <option key={a.account_id} value={String(a.account_id)}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="h-52 w-full">
+                    <Bar
+                      data={overviewIncomeExpenseStats.chartData}
+                      options={{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        plugins: {
+                          legend: { display: false },
+                          tooltip: {
+                            callbacks: {
+                              label: (ctx) => ` ${ctx.dataset.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`
+                            }
+                          }
+                        },
+                        scales: {
+                          y: {
+                            beginAtZero: true,
+                            ticks: {
+                              callback: (val) => (isIncognito ? '•••' : `€${Number(val).toLocaleString('nl-BE')}`),
+                              font: { size: 10 }
+                            },
+                            grid: { color: 'rgba(148, 163, 184, 0.14)' }
+                          },
+                          x: {
+                            ticks: { maxTicksLimit: 15, font: { size: 10 } },
+                            grid: { display: false }
+                          }
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Rechts: Cashflow-prognose (30d) — lijngrafiek vs. Veiligheidsbuffer */}
+                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-gray-200 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-gray-900">Cashflow-prognose (30d)</h3>
+                      <p className="text-[11px] text-gray-500">Verwacht totaal saldoverloop komende 30 dagen</p>
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-full text-[11px] font-black shrink-0 ${
+                      overviewForecastStats.isSafe
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    }`}>
+                      {overviewForecastStats.isSafe ? 'Veilig boven buffer' : 'Dip onder buffer'}
+                    </span>
+                  </div>
+
+                  <div className="h-52 w-full">
+                    <Line
+                      data={overviewForecastStats.chartData}
+                      options={{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        plugins: {
+                          legend: { display: false },
+                          tooltip: {
+                            callbacks: {
+                              label: (ctx) => ` ${ctx.dataset.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`
+                            }
+                          }
+                        },
+                        scales: {
+                          y: {
+                            ticks: {
+                              callback: (val) => (isIncognito ? '•••' : `€${Number(val).toLocaleString('nl-BE')}`),
+                              font: { size: 10 }
+                            },
+                            grid: { color: 'rgba(148, 163, 184, 0.14)' }
+                          },
+                          x: {
+                            ticks: { maxTicksLimit: 6, font: { size: 10 } },
+                            grid: { display: false }
+                          }
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
-          {/* ==================== TAB 2: CASHFLOW (TABEL + OPENKLIKKEN) ==================== */}
+          {/* ==================== TAB 2: CASHFLOW (62D) (MOCKUP 2) ==================== */}
           {activeTab === 'cashflow' && (() => {
-            const pinnedSafeTotal = pinnedModels.reduce((s, m) => s + Math.max(0, Number(m.model.todayRow?.safeToSpend || 0)), 0);
             const otherBalanceTotal = otherModels.reduce((s, m) => s + Number(m.effBalance || 0), 0);
 
             const renderAccountRow = ({ account, effBalance, effBuffer, model, items: accItems, dueSinceUpdate }, pinned) => {
@@ -1175,7 +1648,10 @@ const CashflowBudgetPage = () => {
               return (
                 <tr
                   key={account.account_id}
-                  onClick={() => setExpandedAccountId(account.account_id)}
+                  onClick={() => {
+                    setExpandedAccountId(account.account_id);
+                    setShowCompareModal(false);
+                  }}
                   className={`cursor-pointer transition-colors ${isOpen ? 'bg-blue-50/70' : 'hover:bg-slate-50'}`}
                 >
                   <td className="px-3 sm:px-4 py-2.5 sm:py-3">
@@ -1186,68 +1662,38 @@ const CashflowBudgetPage = () => {
                           e.stopPropagation();
                           toggleAccountPinned(account.account_id);
                         }}
-                        title={pinned ? 'Verplaats naar Overige rekeningen (dichtklappen)' : 'Zet vast bij Hoofdrekeningen (altijd tonen)'}
+                        title={pinned ? 'Verplaats naar Overige rekeningen' : 'Zet vast bij Hoofdrekeningen'}
                         className={`text-sm leading-none transition-colors shrink-0 ${
                           pinned ? 'text-amber-500 hover:text-amber-600' : 'text-gray-300 hover:text-amber-500'
                         }`}
                       >
                         {pinned ? '★' : '☆'}
                       </button>
-                      <span className={`text-[10px] sm:text-xs font-black shrink-0 ${isOpen ? 'text-blue-600' : 'text-gray-400'}`}>
-                        {isOpen ? '▼' : '▶'}
-                      </span>
                       <div className="min-w-0">
                         <div className="font-black text-gray-900 flex items-center gap-1 flex-wrap">
                           <span className="truncate">{account.name}</span>
                           {account.is_shared && (
-                            <span className="px-1 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] sm:text-[10px] font-black">
-                              👥
-                            </span>
+                            <span className="px-1 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-black">👥</span>
                           )}
                           {dueSinceUpdate && dueSinceUpdate.length > 0 && (
-                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9px] sm:text-[10px] font-black" title="Er zijn vaste posten vervallen sinds je laatste saldo-update">
-                              🔔
-                            </span>
+                            <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 text-[9px] font-black" title="Controleer saldo">🔔</span>
                           )}
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          <span className={`px-1.5 py-0.2 rounded text-[9px] sm:text-[10px] font-bold border ${pMeta.badge}`}>
-                            {pMeta.label}
-                          </span>
-                          <span className="text-[10px] text-gray-400 font-semibold">
-                            {accItems.length} {accItems.length === 1 ? 'post' : 'posten'}
-                          </span>
-                          {/* Status pill inline op mobiel zodat er nooit horizontaal gescrold hoeft te worden */}
-                          <span className={`md:hidden px-1.5 py-0.2 rounded-full text-[9px] font-black ${
-                            status === 'Veilig'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : status === 'Onder buffer!'
-                              ? 'bg-rose-100 text-rose-800'
-                              : 'bg-amber-100 text-amber-900'
-                          }`}>
-                            {status}
-                          </span>
+                          <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${pMeta.badge}`}>{pMeta.label}</span>
+                          <span className="text-[10px] text-gray-400 font-semibold">{accItems.length} posten</span>
                         </div>
                       </div>
                     </div>
                   </td>
-
-                  {/* Mobiel: 1 compacte rechterkolom met Vrij Besteedbaar + Saldo + Min. Benodigd */}
-                  <td className="md:hidden px-3 py-2.5 text-right align-middle">
+                  <td className="md:hidden px-3 py-2.5 text-right">
                     <div className={`font-black text-xs privacy-blur ${safe >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {isIncognito ? '€ •••' : formatEur(safe)}
                     </div>
                     <div className="text-[10px] text-gray-500 font-semibold privacy-blur">
                       Saldo {isIncognito ? '•••' : formatEur(effBalance)}
                     </div>
-                    {minReq > 0 && (
-                      <div className="text-[10px] text-amber-700 font-medium privacy-blur">
-                        Min {isIncognito ? '•••' : formatEur(minReq)}
-                      </div>
-                    )}
                   </td>
-
-                  {/* Desktop kolommen */}
                   <td className="hidden md:table-cell px-4 py-3 text-right font-black text-gray-900 privacy-blur">
                     {isIncognito ? '€ •••' : formatEur(effBalance)}
                   </td>
@@ -1278,254 +1724,122 @@ const CashflowBudgetPage = () => {
             };
 
             return (
-            <div className="space-y-5">
-              {/* HERO: Vandaag veilig besteedbaar in één oogopslag */}
-              <div className="bg-gradient-to-r from-emerald-50 via-white to-slate-50 rounded-2xl p-4 sm:p-5 border border-emerald-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div>
-                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-800 inline-flex items-center">
-                    Vandaag veilig besteedbaar (Hoofdrekeningen)
-                    <InfoTooltip text="De som van het vrij besteedbaar bedrag op je aangevinkte hoofdrekeningen, ná aftrek van je veiligheidsbuffers en alle komende vaste kosten." />
+            <div className="space-y-4">
+              {/* COMPACTE SELECTIEBALK BOVENAAN (Vervangt de grote dubbele tabel zodat de grafiek direct zichtbaar is!) */}
+              <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-gray-200 shadow-2xs flex flex-col lg:flex-row lg:items-center gap-3.5">
+                {/* Links: Totaal Vrij Besteedbaar (alle rekeningen) */}
+                <div className="shrink-0 pr-3 lg:border-r lg:border-gray-200">
+                  <div className="text-[11px] font-bold text-gray-500 inline-flex items-center">
+                    Vrij besteedbaar:
+                    <InfoTooltip text="Totaal saldo van alle rekeningen minus wat vandaag minimaal nodig is voor buffers en vaste lasten." />
                   </div>
-                  <div className="text-2xl sm:text-3xl font-black text-emerald-700 privacy-blur mt-0.5">
-                    {isIncognito ? '€ •••••' : formatEur(pinnedSafeTotal)}
+                  <div className={`text-xl sm:text-2xl font-black privacy-blur leading-tight ${
+                    overviewStats.totalFreeToSpend >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                  }`}>
+                    {isIncognito ? '€ •••••' : formatEur(overviewStats.totalFreeToSpend)}
                   </div>
-                  <p className="text-[11px] text-gray-500 mt-0.5">
-                    Gebaseerd op {pinnedModels.length} zichtbare {pinnedModels.length === 1 ? 'hoofdrekening' : 'hoofdrekeningen'}.
-                  </p>
+                  <div className="text-[10px] text-gray-400 font-semibold">
+                    Totaal over {accounts.length} rekeningen
+                  </div>
                 </div>
 
-                {pinnedModels.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {pinnedModels.map(m => {
-                      const s = m.model.todayRow?.safeToSpend ?? 0;
-                      const active = m.account.account_id === expandedAccountId;
-                      return (
-                        <button
-                          key={m.account.account_id}
-                          type="button"
-                          onClick={() => setExpandedAccountId(m.account.account_id)}
-                          className={`px-3 py-2 rounded-xl border text-left transition-all text-xs ${
-                            active
-                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                              : 'bg-white hover:bg-slate-50 text-gray-900 border-gray-200'
-                          }`}
-                        >
-                          <div className={`text-[10px] font-bold truncate max-w-[140px] ${active ? 'text-blue-100' : 'text-gray-500'}`}>
-                            {m.account.name}
-                          </div>
-                          <div className={`font-black privacy-blur ${
-                            active ? 'text-white' : s >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                          }`}>
-                            {isIncognito ? '€ •••' : formatEur(s)}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {/* Midden: Horizontaal scrollbare klikbare rekening-pills */}
+                <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+                  {accountModels.map(m => {
+                    const s = m.model.todayRow?.safeToSpend ?? 0;
+                    const active = m.account.account_id === expandedAccountId;
+                    const isBelow = s < 0 || m.effBalance < m.effBuffer;
+                    return (
+                      <button
+                        key={m.account.account_id}
+                        type="button"
+                        onClick={() => setExpandedAccountId(m.account.account_id)}
+                        className={`px-3 py-2 rounded-xl border text-left transition-all text-xs shrink-0 ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : isBelow
+                            ? 'bg-rose-50/80 hover:bg-rose-100/70 text-gray-900 border-rose-200'
+                            : 'bg-slate-50 hover:bg-slate-100 text-gray-900 border-gray-200'
+                        }`}
+                      >
+                        <div className={`text-[10px] font-bold flex items-center gap-1 max-w-[130px] ${
+                          active ? 'text-blue-100' : 'text-gray-500'
+                        }`}>
+                          <span className="truncate">{m.account.name}</span>
+                          {!active && isBelow && <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>}
+                        </div>
+                        <div className={`font-black privacy-blur mt-0.5 ${
+                          active ? 'text-white' : s >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                        }`}>
+                          {isIncognito ? '€ •••' : formatEur(s)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Rechts: Knop Alle X rekeningen vergelijken */}
+                <button
+                  type="button"
+                  onClick={() => setShowCompareModal(true)}
+                  className="shrink-0 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-gray-700 border border-gray-300 text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+                >
+                  <i className="ph-bold ph-table"></i>
+                  <span>Alle {accounts.length} rekeningen vergelijken</span>
+                </button>
               </div>
 
-              <div className="bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-visible">
-                <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base sm:text-lg font-black text-gray-900">
-                      Cashflow per Rekening
-                    </h2>
-                    <p className="text-xs text-gray-500 mt-0.5">
-                      Klik op een rekening voor details of gebruik ★ om te kiezen welke rekeningen altijd zichtbaar blijven.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setShowAccountFilterBar(prev => !prev)}
-                      className={`px-3 py-1.5 rounded-xl font-bold border transition-colors flex items-center gap-1.5 ${
-                        showAccountFilterBar
-                          ? 'bg-blue-50 text-blue-700 border-blue-300'
-                          : 'bg-slate-50 hover:bg-slate-100 text-gray-700 border-gray-300'
-                      }`}
-                    >
-                      <span>⚙️ Rekeningen kiezen</span>
-                      <span className="px-1.5 py-0.2 rounded-full bg-white text-[10px] font-black text-gray-700 border border-gray-200">
-                        {pinnedModels.length}/{accountModels.length}
-                      </span>
-                    </button>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-gray-500">Peildatum:</span>
-                      <input
-                        type="date"
-                        value={simDateStr}
-                        onChange={(e) => setSimDateStr(e.target.value)}
-                        className="px-2.5 py-1.5 bg-slate-50 border border-gray-300 rounded-xl font-bold text-gray-900"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Uitklapbare kiesbalk om rekeningen aan/uit te vinken */}
-                {showAccountFilterBar && (
-                  <div className="px-4 sm:px-5 py-3 bg-slate-50/90 border-b border-gray-200 text-xs space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-gray-700">
-                        Vink aan welke rekeningen je altijd wilt zien (uitgevinkte rekeningen blijven beschikbaar onder &ldquo;Overige rekeningen&rdquo;):
-                      </span>
-                      {customVisibleIds !== null && (
-                        <button
-                          type="button"
-                          onClick={resetPinnedAccounts}
-                          className="text-[11px] font-bold text-blue-600 hover:underline"
-                        >
-                          Standaard herstellen
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {accountModels.map(m => {
-                        const checked = isAccountPinned(m);
-                        return (
-                          <label
-                            key={m.account.account_id}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border cursor-pointer font-bold transition-colors ${
-                              checked
-                                ? 'bg-blue-50 border-blue-300 text-blue-900'
-                                : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleAccountPinned(m.account.account_id)}
-                              className="w-3.5 h-3.5 rounded text-blue-600"
-                            />
-                            <span>{m.account.name}</span>
-                            <span className="text-[10px] opacity-70">({m.items.length})</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 border-b border-gray-200 text-[10px] sm:text-[11px] font-black uppercase text-gray-500">
-                      <tr>
-                        <th className="px-3 sm:px-4 py-2.5 sm:py-3">Rekening</th>
-                        <th className="md:hidden px-3 py-2.5 text-right">Vrij / Saldo</th>
-                        <th className="hidden md:table-cell px-4 py-3 text-right">Huidig Saldo</th>
-                        <th className="hidden md:table-cell px-4 py-3 text-right">
-                          <span className="inline-flex items-center justify-end">
-                            Vrij Besteedbaar
-                            <InfoTooltip text="Het bedrag dat je vandaag veilig kunt uitgeven zonder onder je veiligheidsbuffer te zakken door komende vaste kosten." />
-                          </span>
-                        </th>
-                        <th className="hidden md:table-cell px-4 py-3 text-right">
-                          <span className="inline-flex items-center justify-end">
-                            Min. Benodigd
-                            <InfoTooltip text="Je ingestelde veiligheidsbuffer plus het bedrag dat vandaag al nodig is om komende vaste lasten (31d of 62d) op te vangen." />
-                          </span>
-                        </th>
-                        <th className="hidden lg:table-cell px-4 py-3 text-right">
-                          <span className="inline-flex items-center justify-end">
-                            Laagste Dip (31d)
-                            <InfoTooltip text="Het laagste verwachte saldo op deze rekening in de komende 31 dagen op basis van al je ingeplande posten." />
-                          </span>
-                        </th>
-                        <th className="hidden md:table-cell px-4 py-3 text-center">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {pinnedModels.length > 0 ? (
-                        pinnedModels.map(m => renderAccountRow(m, true))
-                      ) : (
-                        <tr>
-                          <td colSpan={6} className="px-4 py-6 text-center text-xs text-gray-500">
-                            Geen hoofdrekeningen aangevinkt. Gebruik <strong>⚙️ Rekeningen kiezen</strong> of open <strong>Overige rekeningen</strong> hieronder.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Dichtgeklapte sectie voor overige / minder belangrijke rekeningen */}
-                {otherModels.length > 0 && (
-                  <div className="border-t border-gray-200 bg-slate-50/50 rounded-b-2xl">
-                    <button
-                      type="button"
-                      onClick={() => setShowOtherAccounts(prev => !prev)}
-                      className="w-full px-3.5 sm:px-5 py-3 flex items-center justify-between text-xs font-bold text-gray-600 hover:bg-slate-100/80 transition-colors"
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="text-gray-400 font-black">{showOtherAccounts ? '▼' : '▶'}</span>
-                        <span>Overige rekeningen ({otherModels.length})</span>
-                        <span className="text-[11px] font-medium text-gray-400 hidden sm:inline">
-                          — minder actief of zonder vaste kosten
-                        </span>
-                      </span>
-                      <span className="text-[11px] font-black text-gray-600 privacy-blur">
-                        Totaal: {isIncognito ? '€ •••' : formatEur(otherBalanceTotal)}
-                      </span>
-                    </button>
-
-                    {showOtherAccounts && (
-                      <div className="border-t border-gray-200/80 bg-white rounded-b-2xl">
-                        <table className="w-full text-left text-xs">
-                          <tbody className="divide-y divide-gray-100">
-                            {otherModels.map(m => renderAccountRow(m, false))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* OPENGEKLIKT REKENING DETAILPANEEL (Compact met Deeltabs & Popups) */}
+              {/* HOOFDKAART GESELECTEERDE REKENING (Direct zichtbaar zonder scrollen!) */}
               {selectedAccountModel && (() => {
                 const { account, items: accItems, model, effBuffer, dueSinceUpdate } = selectedAccountModel;
                 const safeToday = model.todayRow?.safeToSpend || 0;
-                const isSafe = safeToday >= 0 && (model.todayRow?.expectedBalance || 0) >= effBuffer;
+                const activeLowest = chartHorizonDays === 62 ? (model.lowestRow62 || model.lowestRow) : model.lowestRow;
+                const isSafe = safeToday >= 0 && (activeLowest?.expectedBalance ?? 0) >= effBuffer;
                 const otherAccounts = accounts.filter(a => a.account_id !== account.account_id);
                 const lastUpdatedLabel = account.balance_updated_at
                   ? new Date(account.balance_updated_at).toLocaleDateString('nl-BE', { day: 'numeric', month: 'short' })
                   : null;
+                const upcomingPreview = (model.upcomingEvents || []).slice(0, 6);
 
                 return (
-                  <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-xs overflow-hidden animate-fade-in">
-                    {/* Compacte Detail Header + Actieknoppen (Popups) */}
+                  <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden animate-fade-in">
+                    {/* Header met rekeningnaam, statusbadge, Saldo • Buffer • Laagste dip & actieknoppen */}
                     <div className="p-4 sm:p-5 border-b border-gray-100 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-base font-black text-gray-900">
-                              🏦 {account.name}
+                            <h3 className="text-base sm:text-lg font-black text-gray-900 flex items-center gap-1.5">
+                              <span>🏦</span>
+                              <span>{account.name}</span>
                             </h3>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                              isSafe
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-rose-50 text-rose-700 border border-rose-200'
+                            }`}>
+                              {isSafe ? 'Veilig boven buffer' : 'Onder buffer'}
+                            </span>
                             {account.is_shared && (
                               <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-black">
                                 👥 Gedeeld ({account.owner_username})
                               </span>
                             )}
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                              isSafe ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                            }`}>
-                              Vrij vandaag: {isIncognito ? '€ •••' : formatEur(safeToday)}
-                            </span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-[11px] text-gray-500">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-xs text-gray-500">
                             <span>
                               Saldo: <strong className="text-gray-900 privacy-blur">{isIncognito ? '€ •••' : formatEur(account.amount)}</strong>
-                              {lastUpdatedLabel && <span className="text-gray-400"> ({lastUpdatedLabel})</span>}
                             </span>
+                            <span className="text-gray-300">•</span>
                             <span>
-                              Buffer: <strong className="text-amber-800 privacy-blur">{isIncognito ? '€ •••' : formatEur(effBuffer)}</strong>{' '}
-                              <button
-                                type="button"
-                                onClick={() => handleSelectTab('accounts')}
-                                className="text-blue-600 hover:underline font-bold"
-                              >
-                                (aanpassen)
-                              </button>
+                              Buffer: <strong className="text-gray-900 privacy-blur">{isIncognito ? '€ •••' : formatEur(effBuffer)}</strong>
+                            </span>
+                            <span className="text-gray-300">•</span>
+                            <span>
+                              Laagste dip:{' '}
+                              <strong className={`privacy-blur ${(activeLowest?.expectedBalance ?? 0) < effBuffer ? 'text-rose-600' : 'text-gray-900'}`}>
+                                {isIncognito ? '€ •••' : formatEur(activeLowest?.expectedBalance ?? 0)}
+                              </strong>{' '}
+                              op {activeLowest?.dateLabel}
                             </span>
                           </div>
                         </div>
@@ -1545,10 +1859,10 @@ const CashflowBudgetPage = () => {
                           <button
                             type="button"
                             onClick={() => setShowAddItemModal(true)}
-                            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-2xs flex items-center gap-1.5 transition-colors"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-2xs flex items-center gap-1.5 transition-colors"
                           >
                             <i className="ph-bold ph-plus"></i>
-                            <span>Post toevoegen</span>
+                            <span>Nieuwe post</span>
                           </button>
                         </div>
                       </div>
@@ -1572,87 +1886,201 @@ const CashflowBudgetPage = () => {
                       )}
                     </div>
 
-                    {/* Deeltabs (zoals op Portfolio: geen eindeloos scrollen) */}
-                    <div className="flex items-center gap-1.5 px-3 sm:px-4 py-2.5 border-b border-gray-100 bg-slate-50/80 overflow-x-auto no-scrollbar">
-                      <button
-                        type="button"
-                        onClick={() => setDetailSubTab('chart')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
-                          detailSubTab === 'chart' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-                        }`}
-                      >
-                        <i className="ph-fill ph-chart-line"></i>
-                        <span>Grafiek (31d)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDetailSubTab('pattern')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
-                          detailSubTab === 'pattern' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-                        }`}
-                      >
-                        <i className="ph-fill ph-calendar-check"></i>
-                        <span>Vaste Posten ({accItems.length})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDetailSubTab('forecast')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
-                          detailSubTab === 'forecast' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-                        }`}
-                      >
-                        <i className="ph-fill ph-table"></i>
-                        <span>31-Dagen Tabel</span>
-                      </button>
-                      {account.is_owner && (
+                    {/* Subtabs + 31d / 62d toggle rechts */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-gray-100 bg-slate-50/70">
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                         <button
                           type="button"
-                          onClick={() => setDetailSubTab('sharing')}
+                          onClick={() => setDetailSubTab('chart')}
                           className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
-                            detailSubTab === 'sharing' ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-indigo-800 border border-indigo-200 hover:bg-indigo-50'
+                            detailSubTab === 'chart' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
                           }`}
                         >
-                          <i className="ph-fill ph-users"></i>
-                          <span>Delen {(account.shared_members || []).length > 0 ? `(${account.shared_members.length})` : ''}</span>
+                          <i className="ph-fill ph-chart-line"></i>
+                          <span>Grafiek &amp; Verloop</span>
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => setDetailSubTab('pattern')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
+                            detailSubTab === 'pattern' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+                          }`}
+                        >
+                          <i className="ph-fill ph-calendar-check"></i>
+                          <span>Vaste posten ({accItems.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailSubTab('forecast')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
+                            detailSubTab === 'forecast' ? 'bg-slate-900 text-white shadow-2xs' : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+                          }`}
+                        >
+                          <i className="ph-fill ph-table"></i>
+                          <span>Dagoverzicht</span>
+                        </button>
+                        {account.is_owner && (
+                          <button
+                            type="button"
+                            onClick={() => setDetailSubTab('sharing')}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 shrink-0 ${
+                              detailSubTab === 'sharing' ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-indigo-800 border border-indigo-200 hover:bg-indigo-50'
+                            }`}
+                          >
+                            <i className="ph-fill ph-users"></i>
+                            <span>Delen {(account.shared_members || []).length > 0 ? `(${account.shared_members.length})` : ''}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 31d / 62d toggle */}
+                      <div className="inline-flex rounded-xl p-0.5 bg-gray-200/70 text-[11px] font-black shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setChartHorizonDays(31)}
+                          className={`px-2.5 py-1 rounded-lg transition-all ${
+                            chartHorizonDays === 31 ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-500 hover:text-gray-700'
+                          }`}
+                        >
+                          31d
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChartHorizonDays(62)}
+                          className={`px-2.5 py-1 rounded-lg transition-all ${
+                            chartHorizonDays === 62 ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-500 hover:text-gray-700'
+                          }`}
+                        >
+                          62d
+                        </button>
+                      </div>
                     </div>
 
-                    {/* DEELTAB 1: 31-Dagen Grafiek */}
+                    {/* DEELTAB 1: Grafiek & Verloop + Komende posten preview */}
                     {detailSubTab === 'chart' && (
-                      <div className="p-4 sm:p-5 space-y-3">
+                      <div className="p-4 sm:p-5 space-y-5">
                         {model.nonMonthlyReservePerMonth > 0 && (
                           <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-200 text-[11px] text-purple-800 font-bold">
-                            💡 Kwartaal-/jaarkosten reservering: zet maandelijks {formatEur(model.nonMonthlyReservePerMonth)} opzij (binnen 62 dagen reserveert het algoritme het volledige bedrag).
+                            💡 Kwartaal-/jaarkosten reservering: zet maandelijks {formatEur(model.nonMonthlyReservePerMonth)} opzij.
                           </div>
                         )}
-                        {detailChartData && (
-                          <div className="h-64 w-full">
-                            <Line
-                              data={detailChartData}
-                              options={{
-                                responsive: true,
-                                maintainAspectRatio: false,
-                                interaction: { mode: 'index', intersect: false },
-                                plugins: {
-                                  legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11, weight: 'bold' } } },
-                                  tooltip: {
-                                    callbacks: {
-                                      label: (ctx) => ` ${ctx.dataset.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`
+
+                        {detailChartBundle && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-gray-500 font-semibold">
+                                Verwacht saldo ({chartHorizonDays} dagen) t.o.v. veiligheidsbuffer ({isIncognito ? '€ •••' : formatEur(effBuffer)})
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-full font-black ${
+                                isSafe ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                              }`}>
+                                {isSafe ? 'Veilig boven buffer' : 'Onder buffer'}
+                              </span>
+                            </div>
+                            <div className="h-64 sm:h-72 w-full">
+                              <Line
+                                key={`${account.account_id}-${chartHorizonDays}-${isIncognito}`}
+                                data={detailChartBundle.chartData}
+                                plugins={[detailChartBundle.calloutPlugin]}
+                                options={{
+                                  responsive: true,
+                                  maintainAspectRatio: false,
+                                  layout: { padding: { top: 28, right: 12 } },
+                                  interaction: { mode: 'index', intersect: false },
+                                  plugins: {
+                                    legend: { display: false },
+                                    tooltip: {
+                                      callbacks: {
+                                        label: (ctx) => ` ${ctx.dataset.label}: ${isIncognito ? '€ •••' : formatEur(ctx.raw)}`,
+                                        afterBody: (tooltipItems) => {
+                                          if (isIncognito || !tooltipItems?.length) return [];
+                                          const idx = tooltipItems[0].dataIndex;
+                                          const row = detailChartBundle.rows[idx];
+                                          const mItems = row?.matchingItems || [];
+                                          if (mItems.length === 0) return [];
+                                          return [
+                                            '',
+                                            ...mItems.map(it => {
+                                              const prefix = it.item_type === 'TRANSFER' ? '⇄' : it.signed >= 0 ? '+' : '-';
+                                              return `${prefix} ${it.description}: ${it.signed >= 0 ? '+' : '-'} ${formatEur(Math.abs(it.signed))}`;
+                                            })
+                                          ];
+                                        }
+                                      }
                                     }
-                                  }
-                                },
-                                scales: {
-                                  y: {
-                                    ticks: { callback: (val) => (isIncognito ? '•••' : `€${Number(val).toLocaleString('nl-BE')}`), font: { size: 11 } },
-                                    grid: { color: 'rgba(148, 163, 184, 0.15)' }
                                   },
-                                  x: { ticks: { maxTicksLimit: 11, font: { size: 10 } }, grid: { display: false } }
-                                }
-                              }}
-                            />
+                                  scales: {
+                                    y: {
+                                      ticks: { callback: (val) => (isIncognito ? '•••' : `€${Number(val).toLocaleString('nl-BE')}`), font: { size: 11 } },
+                                      grid: { color: 'rgba(148, 163, 184, 0.14)' }
+                                    },
+                                    x: { ticks: { maxTicksLimit: 9, font: { size: 10 } }, grid: { display: false } }
+                                  }
+                                }}
+                              />
+                            </div>
                           </div>
                         )}
+
+                        {/* Komende posten (Volgende 30 dagen) — interne overboekingen neutraal blauw met ⇄ */}
+                        <div className="pt-3 border-t border-gray-100 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <h4 className="text-xs sm:text-sm font-black text-gray-900">Komende posten</h4>
+                              <p className="text-[11px] text-gray-400">Volgende 30 dagen</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setDetailSubTab('pattern')}
+                              className="text-xs font-extrabold text-blue-600 hover:underline"
+                            >
+                              Bekijk alle {accItems.length} vaste posten →
+                            </button>
+                          </div>
+
+                          {upcomingPreview.length === 0 ? (
+                            <p className="text-xs text-gray-400 italic py-2">
+                              Geen geplande posten in de komende 30 dagen op {account.name}.
+                            </p>
+                          ) : (
+                            <div className="divide-y divide-gray-100">
+                              {upcomingPreview.map((ev, idx) => {
+                                const isTransfer = ev.item_type === 'TRANSFER';
+                                const isInc = !isTransfer && ev.signed > 0;
+                                return (
+                                  <div key={`${ev.item_id}-${ev.t}-${idx}`} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <span className="text-[11px] font-bold text-gray-400 w-24 shrink-0">
+                                        Dag {ev.dayOfMonth} ({ev.dateLabel})
+                                      </span>
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        {isTransfer && (
+                                          <span className="text-blue-600 font-black text-sm shrink-0" title="Interne overboeking">⇄</span>
+                                        )}
+                                        <span className="font-bold text-gray-800 truncate">{ev.description}</span>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-4 shrink-0">
+                                      <span className={`font-black privacy-blur ${
+                                        isTransfer
+                                          ? 'text-blue-600'
+                                          : isInc
+                                          ? 'text-emerald-600'
+                                          : 'text-rose-600'
+                                      }`}>
+                                        {isIncognito ? '€ •••' : `${ev.signed >= 0 ? '+' : '-'} ${formatEur(Math.abs(ev.signed))}`}
+                                        {isTransfer && <span className="ml-1 text-[11px]">⇄</span>}
+                                      </span>
+                                      <span className="hidden sm:inline-block text-[11px] font-semibold text-gray-400 w-28 text-right">
+                                        {isTransfer ? 'Interne overboeking' : isInc ? 'Inkomst' : 'Vaste last'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -1965,14 +2393,79 @@ const CashflowBudgetPage = () => {
                   </div>
                 );
               })()}
+              {/* MODAL: Alle rekeningen vergelijken */}
+              {showCompareModal && (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5"
+                  onClick={() => setShowCompareModal(false)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="bg-white rounded-3xl max-w-4xl w-full max-h-[88vh] flex flex-col border border-gray-200 shadow-2xl overflow-hidden"
+                  >
+                    <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                      <div>
+                        <h3 className="text-base font-black text-gray-900">Alle {accounts.length} rekeningen vergelijken</h3>
+                        <p className="text-xs text-gray-500">Klik op een rekening om direct de grafiek en posten te openen.</p>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-bold text-gray-500">Peildatum:</span>
+                        <input
+                          type="date"
+                          value={simDateStr}
+                          onChange={(e) => setSimDateStr(e.target.value)}
+                          className="px-2.5 py-1.5 bg-slate-50 border border-gray-300 rounded-xl font-bold text-gray-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCompareModal(false)}
+                          className="p-1.5 rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 font-bold text-sm"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-y-auto flex-1">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-gray-200 text-[10px] sm:text-[11px] font-black uppercase text-gray-500 sticky top-0 z-10">
+                          <tr>
+                            <th className="px-3 sm:px-4 py-2.5">Rekening</th>
+                            <th className="md:hidden px-3 py-2.5 text-right">Vrij / Saldo</th>
+                            <th className="hidden md:table-cell px-4 py-2.5 text-right">Saldo</th>
+                            <th className="hidden md:table-cell px-4 py-2.5 text-right">Vrij Besteedbaar</th>
+                            <th className="hidden md:table-cell px-4 py-2.5 text-right">Min. Nodig</th>
+                            <th className="hidden lg:table-cell px-4 py-2.5 text-right">Laagste Dip</th>
+                            <th className="hidden md:table-cell px-4 py-2.5 text-center">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {pinnedModels.map(m => renderAccountRow(m, true))}
+                          {otherModels.length > 0 && (
+                            <>
+                              <tr className="bg-slate-50/80">
+                                <td colSpan={6} className="px-4 py-2 text-[11px] font-bold text-gray-500">
+                                  Overige rekeningen ({otherModels.length}) — Totaal {isIncognito ? '€ •••' : formatEur(otherBalanceTotal)}
+                                </td>
+                              </tr>
+                              {otherModels.map(m => renderAccountRow(m, false))}
+                            </>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
             );
           })()}
 
-          {/* ==================== TAB 3: REKENINGEN & BUFFERS ==================== */}
+          {/* ==================== TAB 3: REKENINGEN (MOCKUP 3) ==================== */}
           {activeTab === 'accounts' && (
             <BudgetAccountsTab
               accounts={accounts}
+              overviewStats={overviewStats}
               onAccountsChanged={fetchCashflowData}
             />
           )}
@@ -2231,6 +2724,15 @@ const CashflowBudgetPage = () => {
           </div>
         );
       })()}
+      {/* POPUP MODAL 3: Interactieve Budget Onboarding Wizard (opent bij 'Hoe werkt Budget?' of voor nieuwe gebruikers) */}
+      <BudgetOnboardingWizard
+        isOpen={showOnboardingCard}
+        onClose={dismissOnboarding}
+        accounts={accounts}
+        items={items}
+        onDataChanged={fetchCashflowData}
+        onNavigateTab={handleSelectTab}
+      />
     </div>
   );
 };

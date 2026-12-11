@@ -1,7 +1,21 @@
 const jwt = require('jsonwebtoken');
 
 const DEFAULT_PERMISSIONS_BY_MODE = {
+  budget_only: {
+    canViewBudget: true,
+    canViewDashboard: false,
+    canViewPortfolio: false,
+    canUseStockStrategy: false,
+    canUseEtfStrategy: false,
+    canViewStrategyBuilder: false,
+    canViewAnalysis: false,
+    canViewScreener: false,
+    canViewFormulas: false,
+    canEditSystemData: false,
+    canReceiveStrategyAlerts: false,
+  },
   portfolio_only: {
+    canViewBudget: true,
     canViewDashboard: false,
     canViewPortfolio: true,
     canUseStockStrategy: false,
@@ -14,6 +28,7 @@ const DEFAULT_PERMISSIONS_BY_MODE = {
     canReceiveStrategyAlerts: false,
   },
   arne_advies: {
+    canViewBudget: true,
     canViewDashboard: true,
     canViewPortfolio: true,
     canUseStockStrategy: true,
@@ -26,6 +41,7 @@ const DEFAULT_PERMISSIONS_BY_MODE = {
     canReceiveStrategyAlerts: true,
   },
   full_access: {
+    canViewBudget: true,
     canViewDashboard: true,
     canViewPortfolio: true,
     canUseStockStrategy: true,
@@ -58,7 +74,9 @@ const buildUserPermissions = (roleOrUserObj, strategyMode = 'portfolio_only', ra
   }
 
   let baseMode = DEFAULT_PERMISSIONS_BY_MODE[mode];
-  if (!baseMode) {
+  if (role === 'budget_only') {
+    baseMode = DEFAULT_PERMISSIONS_BY_MODE.budget_only;
+  } else if (!baseMode) {
     if (role === 'starter' || role === 'portfolio_only') {
       baseMode = DEFAULT_PERMISSIONS_BY_MODE.portfolio_only;
     } else if (role === 'pro' || role === 'arne_advies') {

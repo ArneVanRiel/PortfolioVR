@@ -16,11 +16,31 @@ const otpStore = new Map();
 // Standaard systeemrollen die automatisch in PF_Roles worden gezet
 const SYSTEM_DEFAULT_ROLES = [
     {
+        role_key: 'budget_only',
+        role_name: '💳 Enkel Budget & Cashflow',
+        description: 'Enkel toegang tot de Budget-module (Overzicht, Cashflow & Rekeningen) en het eigen profiel. Ideaal voor nieuwe testgebruikers of partners zonder beleggingsportfolio.',
+        is_system: 1,
+        permissions: {
+            canViewBudget: true,
+            canViewPortfolio: false,
+            canViewDashboard: false,
+            canUseStockStrategy: false,
+            canUseEtfStrategy: false,
+            canViewStrategyBuilder: false,
+            canViewAnalysis: false,
+            canViewScreener: false,
+            canViewFormulas: false,
+            canEditSystemData: false,
+            canReceiveStrategyAlerts: false,
+        }
+    },
+    {
         role_key: 'starter',
         role_name: '📊 Nieuwe Belegger (Enkel Portfolio)',
         description: 'Nieuwe gebruikers kunnen in het begin alleen hun eigen portfolio, transacties, dividenden en belastingen bijhouden (zonder Strategie Builder, Analyse of Dashboard).',
         is_system: 1,
         permissions: {
+            canViewBudget: true,
             canViewPortfolio: true,
             canViewDashboard: false,
             canUseStockStrategy: false,
@@ -39,6 +59,7 @@ const SYSTEM_DEFAULT_ROLES = [
         description: 'Gebruiker houdt eigen portfolio bij én krijgt koop/verkoop-advies, meldingen en inzage in Aandelen Analyse & Strategie Builder, zonder dat jouw geheime DCF-formules of screener zichtbaar zijn.',
         is_system: 1,
         permissions: {
+            canViewBudget: true,
             canViewPortfolio: true,
             canViewDashboard: true,
             canUseStockStrategy: true,
@@ -57,6 +78,7 @@ const SYSTEM_DEFAULT_ROLES = [
         description: 'Volledige inzage in alle pagina\'s, strategieën, screener, backtest, DCF-formules en het beheerderspaneel.',
         is_system: 1,
         permissions: {
+            canViewBudget: true,
             canViewPortfolio: true,
             canViewDashboard: true,
             canUseStockStrategy: true,
@@ -75,6 +97,7 @@ const SYSTEM_DEFAULT_ROLES = [
         description: 'Alleen-lezen weergave voor demonstratiedoeleinden.',
         is_system: 1,
         permissions: {
+            canViewBudget: true,
             canViewPortfolio: true,
             canViewDashboard: true,
             canUseStockStrategy: true,
@@ -228,7 +251,7 @@ const transporter = nodemailer.createTransport({
 });
 
 const loginStep1 = async (req, res) => {
-  const { username, password } = req.body;
+  const { username, password, rememberMe } = req.body;
 
   try {
     const request = new sql.Request();
@@ -250,7 +273,46 @@ const loginStep1 = async (req, res) => {
       return res.status(401).json({ message: 'Gebruiker niet gevonden of onjuist wachtwoord' });
     }
 
-    // Kijk of de gebruiker een demo account is
+    // Direct veilig inloggen met wachtwoord (tenzij ENABLE_EMAIL_OTP=true expliciet is ingeschakeld)
+    const requireEmailOtp = String(process.env.ENABLE_EMAIL_OTP || '').toLowerCase() === 'true';
+    if (!requireEmailOtp) {
+      const resolved = await resolvePermissionsForUserRow(user);
+      let userID = user.id;
+      let role = resolved.role;
+      let strategyMode = resolved.strategy_mode;
+      const permissions = resolved.permissions;
+
+      if (role === 'demo' || username.toLowerCase() === 'demo') {
+        role = 'demo';
+        userID = 1;
+      }
+
+      const expiresIn = rememberMe ? '30d' : '12h';
+      const token = jwt.sign(
+        { username: user.username, userID, actualUserId: user.id, role, strategy_mode: strategyMode },
+        process.env.JWT_SECRET,
+        { expiresIn }
+      );
+
+      const updateReq = new sql.Request();
+      updateReq.input('id', sql.Int, user.id);
+      await updateReq.query('UPDATE PF_Users SET last_login = GETDATE() WHERE id = @id');
+
+      return res.json({
+        token,
+        username: user.username,
+        userID,
+        role,
+        role_name: resolved.role_name,
+        strategy_mode: strategyMode,
+        permissions,
+        must_change_password: Boolean(user.must_change_password),
+        default_currency: user.default_currency || 'EUR',
+        expiresIn
+      });
+    }
+
+    // Optionele 2FA e-mail OTP flow (enkel wanneer ENABLE_EMAIL_OTP=true)
     const isDemo = user.role === 'demo' || username.toLowerCase() === 'demo';
     const otp = isDemo ? '000000' : crypto.randomInt(100000, 999999).toString();
     
@@ -465,19 +527,8 @@ const register = async (req, res) => {
 
     const newUserId = insertRes.recordset[0]?.id;
 
-    // Initialiseer lege (0.00 EUR) saldo-rijen in AvailableBalances voor deze nieuwe gebruiker
-    if (newUserId && safeRole !== 'demo') {
-      const typesRes = await new sql.Request().query('SELECT balance_type_id FROM AvailableBalanceTypes');
-      for (const t of typesRes.recordset) {
-        await new sql.Request()
-          .input('user_id', sql.Int, newUserId)
-          .input('balance_type_id', sql.Int, t.balance_type_id)
-          .query(`
-            INSERT INTO AvailableBalances (user_id, balance_type_id, amount, update_date)
-            VALUES (@user_id, @balance_type_id, 0, CAST(GETDATE() AS DATE))
-          `);
-      }
-    }
+    // Nieuwe gebruikers starten met een volledig lege rekeningenlijst zodat ze zelf hun eigen rekeningen
+    // kunnen aanmaken via de Budget Onboarding-Wizard (zonder ongevraagde standaardrekeningen van het systeem).
 
     // Probeer optioneel een uitnodigingsmail te sturen
     let emailSent = false;

@@ -290,6 +290,10 @@ function App() {
     <div className="flex flex-col h-screen bg-gray-50/50 font-sans text-gray-900 overflow-hidden">
       {/* Globale CSS voor de incognito modus en scrollbars */}
       <style>{`
+        html, body, #root {
+          overflow-x: hidden;
+          max-width: 100vw;
+        }
         .incognito-active .privacy-blur {
           opacity: 0.6;
           pointer-events: none;
@@ -333,16 +337,18 @@ function App() {
                 <i className="ph-bold ph-list text-2xl"></i>
               </button>
 
-              {/* Mobiele Zoekknop (logo) */}
-              <button
-                type="button"
-                onClick={handleOpenSearchModal}
-                className="md:hidden p-2 text-gray-600 hover:text-blue-600 hover:bg-gray-100 rounded-xl transition-colors"
-                title="Zoeken"
-                aria-label="Zoeken"
-              >
-                <i className="ph-bold ph-magnifying-glass text-xl"></i>
-              </button>
+              {/* Mobiele Zoekknop (enkel voor gebruikers met Portfolio/Analyse toegang) */}
+              {(isAdmin || permissions.canViewPortfolio !== false) && (
+                <button
+                  type="button"
+                  onClick={handleOpenSearchModal}
+                  className="md:hidden p-2 text-gray-600 hover:text-blue-600 hover:bg-gray-100 rounded-xl transition-colors"
+                  title="Zoeken"
+                  aria-label="Zoeken"
+                >
+                  <i className="ph-bold ph-magnifying-glass text-xl"></i>
+                </button>
+              )}
 
               {/* Desktop Hoofdtabbladen */}
               <nav className="hidden md:flex items-center gap-1 lg:gap-2" aria-label="Hoofdnavigatie">
@@ -429,7 +435,10 @@ function App() {
 
             {/* Middenzone: PortfolioVR Logo (Desktop) */}
             <div className="hidden md:flex items-center justify-center">
-              <Link to="/dashboard" className="flex items-center gap-2 group">
+              <Link
+                to={(isAdmin || Boolean(permissions.canViewDashboard)) ? '/dashboard' : (isAdmin || permissions.canViewPortfolio !== false) ? '/portfolio' : '/budget'}
+                className="flex items-center gap-2 group"
+              >
                 <i className="ph-fill ph-chart-polar text-blue-600 text-2xl lg:text-3xl transition-transform group-hover:scale-110"></i>
                 <span className="text-gray-900 font-extrabold text-lg lg:text-xl tracking-tight">
                   Portfolio<span className="text-blue-600">VR</span>
@@ -439,16 +448,18 @@ function App() {
 
             {/* Rechterzone: Zoekfunctie, Vermogensdisplay, Meldingen, Gebruikersprofiel */}
             <div className="flex items-center gap-1.5 sm:gap-3 md:gap-4">
-              {/* Desktop Zoekfunctie (Logo / compact veld) */}
-              <button
-                type="button"
-                onClick={handleOpenSearchModal}
-                className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border border-gray-200 bg-gray-100 hover:bg-gray-200/80 text-gray-500 hover:text-gray-700 text-xs font-medium transition-all"
-                title="Zoeken"
-              >
-                <i className="ph-bold ph-magnifying-glass text-sm"></i>
-                <span>Zoeken</span>
-              </button>
+              {/* Desktop Zoekfunctie (enkel voor gebruikers met Portfolio/Analyse toegang) */}
+              {(isAdmin || permissions.canViewPortfolio !== false) && (
+                <button
+                  type="button"
+                  onClick={handleOpenSearchModal}
+                  className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-full border border-gray-200 bg-gray-100 hover:bg-gray-200/80 text-gray-500 hover:text-gray-700 text-xs font-medium transition-all"
+                  title="Zoeken"
+                >
+                  <i className="ph-bold ph-magnifying-glass text-sm"></i>
+                  <span>Zoeken</span>
+                </button>
+              )}
 
               {/* Incognito Knop */}
               {!isDemo && (
@@ -463,20 +474,25 @@ function App() {
                 </button>
               )}
 
-              {/* Belegd bedrag + Beschikbare cash (mobiel: boven elkaar gestapeld) */}
+              {/* Belegd bedrag + Beschikbare cash (voor Enkel Budget: enkel Totaal Cash) */}
               <div className="flex items-center space-x-1 sm:space-x-3">
-                <HeaderBalanceDisplay />
+                <HeaderBalanceDisplay budgetOnly={!isAdmin && permissions.canViewPortfolio === false} />
               </div>
 
-              {/* Data & Sync Status Indicator (op desktop in de header, op mobiel in de zijbalk bij Synchroniseer) */}
-              {!isDemo && (
+              {/* Data & Sync Status Indicator (enkel voor gebruikers met Portfolio/Aandelen toegang) */}
+              {!isDemo && (isAdmin || permissions.canViewPortfolio !== false) && (
                 <div className="hidden lg:flex items-center">
                   <DataStatusIndicator />
                 </div>
               )}
 
-              {/* Meldingen element */}
-              {!isDemo && (isAdmin || permissions.canReceiveStrategyAlerts !== false) && <NotificationBell />}
+              {/* Meldingen element (ook voor budget_only: saldo-check & gedeelde uitnodigingen) */}
+              {!isDemo && (
+                <NotificationBell
+                  budgetOnly={!isAdmin && permissions.canViewPortfolio === false}
+                  showStrategyAlerts={isAdmin || permissions.canReceiveStrategyAlerts !== false}
+                />
+              )}
 
               {/* Gebruikersprofiel en dropdown */}
               <div className="relative">
@@ -517,7 +533,7 @@ function App() {
                     <div>
                       <div className="font-bold text-gray-900 text-sm leading-tight">{user.name}</div>
                       <div className="text-[11px] text-gray-500 font-medium mt-0.5">
-                        {isAdmin ? '👑 Beheerder' : isDemo ? 'Demo-account' : 'Belegger'}
+                        {isAdmin ? '👑 Beheerder' : isDemo ? 'Demo-account' : permissions.canViewPortfolio === false ? '💳 Budget gebruiker' : 'Belegger'}
                       </div>
                     </div>
                     <button
@@ -543,41 +559,44 @@ function App() {
                       <span>Profiel</span>
                     </Link>
 
-                    {/* Portfolio */}
-                    <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
-                      Portfolio
-                    </div>
-                    <Link
-                      to="/portfolio-settings"
-                      onClick={() => setDropdownOpen(false)}
-                      className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-gray-700 hover:bg-gray-100 transition-colors text-xs sm:text-sm font-medium"
-                    >
-                      <i className="ph-fill ph-sliders text-gray-500 text-base flex-shrink-0"></i>
-                      <span>Instellingen</span>
-                    </Link>
+                    {/* Portfolio & Tools (enkel zichtbaar als gebruiker toegang heeft tot Portfolio) */}
+                    {(isAdmin || permissions.canViewPortfolio !== false) && (
+                      <>
+                        <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
+                          Portfolio
+                        </div>
+                        <Link
+                          to="/portfolio-settings"
+                          onClick={() => setDropdownOpen(false)}
+                          className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-gray-700 hover:bg-gray-100 transition-colors text-xs sm:text-sm font-medium"
+                        >
+                          <i className="ph-fill ph-sliders text-gray-500 text-base flex-shrink-0"></i>
+                          <span>Instellingen</span>
+                        </Link>
 
-                    {/* Tools */}
-                    <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
-                      Tools
-                    </div>
-                    <div
-                      onClick={() => {
-                        toast('De pagina Meerwaardebelasting (2026) wordt binnenkort toegevoegd.', {
-                          icon: 'ℹ️',
-                          id: 'tax-tool-info'
-                        });
-                        setDropdownOpen(false);
-                      }}
-                      className="flex items-center justify-between px-2.5 py-2 rounded-xl text-gray-600 hover:bg-gray-50 cursor-pointer transition-colors text-xs sm:text-sm font-medium"
-                    >
-                      <div className="flex items-center gap-3">
-                        <i className="ph-fill ph-calculator text-gray-400 text-base flex-shrink-0"></i>
-                        <span>Meerwaardebelasting</span>
-                      </div>
-                      <span className="text-[9px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded-full">
-                        Binnenkort
-                      </span>
-                    </div>
+                        <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
+                          Tools
+                        </div>
+                        <div
+                          onClick={() => {
+                            toast('De pagina Meerwaardebelasting (2026) wordt binnenkort toegevoegd.', {
+                              icon: 'ℹ️',
+                              id: 'tax-tool-info'
+                            });
+                            setDropdownOpen(false);
+                          }}
+                          className="flex items-center justify-between px-2.5 py-2 rounded-xl text-gray-600 hover:bg-gray-50 cursor-pointer transition-colors text-xs sm:text-sm font-medium"
+                        >
+                          <div className="flex items-center gap-3">
+                            <i className="ph-fill ph-calculator text-gray-400 text-base flex-shrink-0"></i>
+                            <span>Meerwaardebelasting</span>
+                          </div>
+                          <span className="text-[9px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded-full">
+                            Binnenkort
+                          </span>
+                        </div>
+                      </>
+                    )}
 
                     {/* Help & feedback */}
                     <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
@@ -706,22 +725,22 @@ function App() {
       {/* Hoofdinhoud Layout (Geen desktop aside meer, hoofdnavigatie staat nu in de header) */}
       <div className="flex flex-col flex-1 overflow-hidden">
         {/* Main Content Scroll Area - compactere padding zodat navigatiemenu hoger en strak links staat */}
-        <main className="flex-1 overflow-y-auto min-h-0 bg-gray-50/50">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 bg-gray-50/50">
           <div className="px-2 sm:px-3 md:px-4 py-2 max-w-[1680px] mx-auto w-full">
             <Routes>
               <Route path='/login' element={<LoginPageTest />} />
               <Route path='/microsoft-callback' element={<MicrosoftCallback />} />
-              <Route path='/dashboard' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewDashboard)) ? <Dashboard /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
-              <Route path='/analysis/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewAnalysis)) ? <Analysis /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
-              <Route path='/strategy-builder/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewStrategyBuilder)) ? <StrategyStudioPage /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
-              <Route path='/portfolio' element={<ProtectedRoute><PortfolioManager /></ProtectedRoute>} />
+              <Route path='/dashboard' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewDashboard)) ? <Dashboard /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
+              <Route path='/analysis/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewAnalysis)) ? <Analysis /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
+              <Route path='/strategy-builder/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewStrategyBuilder)) ? <StrategyStudioPage /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
+              <Route path='/portfolio' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioManager /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
               <Route path='/budget' element={<ProtectedRoute><CashflowBudgetPage /></ProtectedRoute>} />
-              <Route path='/portfolio-settings' element={<ProtectedRoute><PortfolioSettings /></ProtectedRoute>} />
-              <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio-settings" replace />}</ProtectedRoute>} />
-              <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio-settings" replace />}</ProtectedRoute>} />
+              <Route path='/portfolio-settings' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioSettings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
+              <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
+              <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
               <Route path='/profile' element={<ProtectedRoute><Profile /></ProtectedRoute>} />
               {/* Fallback route voor onbekende urls */}
-              <Route path='*' element={<Navigate to={(isAdmin || Boolean(permissions.canViewDashboard)) ? "/dashboard" : "/portfolio"} replace />} />
+              <Route path='*' element={<Navigate to={(isAdmin || Boolean(permissions.canViewDashboard)) ? "/dashboard" : (isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />} />
             </Routes>
           </div>
         </main>

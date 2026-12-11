@@ -104,7 +104,8 @@ const LoginPageTest = () => {
             return;
         }
         const canViewDashboard = Number(userID) === 1 || role === 'admin' || Boolean(permissions?.canViewDashboard);
-        navigate(canViewDashboard ? '/dashboard' : '/portfolio');
+        const canViewPortfolio = Number(userID) === 1 || role === 'admin' || permissions?.canViewPortfolio !== false;
+        navigate(canViewDashboard ? '/dashboard' : canViewPortfolio ? '/portfolio' : '/budget');
     };
 
     // Verwerk Google login token
@@ -190,7 +191,7 @@ const LoginPageTest = () => {
         window.addEventListener('message', handleMessage);
     };
 
-    // STAP 1: Controleer gegevens en stuur e-mail
+    // STAP 1: Controleer gegevens en log direct in (of vraag OTP als 2FA actief is)
     const handleLoginStep1 = async (e) => {
         e.preventDefault();
         if (!username || !password) {
@@ -199,10 +200,16 @@ const LoginPageTest = () => {
         }
         setLoading(true);
         try {
-            const response = await axios.post(`${API_URL}/auth/login-step1`, { username, password });
+            const response = await axios.post(`${API_URL}/auth/login-step1`, { username, password, rememberMe });
             
             localStorage.setItem('preferredLoginMethod', 'password');
             setPreferredMethod('password');
+
+            if (response.data?.token) {
+                const { token, userID, role, username: resolvedName, strategy_mode, permissions, default_currency, must_change_password } = response.data;
+                handleLoginSuccess(token, userID, role, resolvedName || username, strategy_mode, permissions, default_currency, must_change_password);
+                return;
+            }
 
             setAlert({ type: 'success', message: response.data.message });
             setStep(2);
