@@ -1,11 +1,11 @@
 // controllers/ideasController.js
 const { sql } = require('../config/database');
 const crypto = require('crypto');
-const { isAdminUser } = require('../middleware/authMiddleware');
+const { isAdminUser, getEffectiveUserId } = require('../middleware/authMiddleware');
 
 const getIdeas = async (req, res) => {
     try {
-        const userId = Number(req.user?.userID || req.user?.id || req.query.userId || 0);
+        const userId = getEffectiveUserId(req) || 0;
 
         const request = new sql.Request();
         request.input('userId', sql.Int, userId);

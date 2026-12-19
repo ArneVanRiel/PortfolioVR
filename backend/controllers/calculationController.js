@@ -1,4 +1,4 @@
-// c:\Arne\ArneVR\PortfolioVR\backend\controllers\calculationController.js
+// backend/controllers/calculationController.js
 const sql = require('mssql');
 const dbConfig = require('../config/database');
 const { getEffectiveUserId, isAdminUser, buildUserPermissions } = require('../middleware/authMiddleware');

@@ -1,6 +1,7 @@
 // routes/portfolioRoutes.js
 const express = require('express');
 const router = express.Router();
+const { requireAdmin } = require('../middleware/authMiddleware');
 const { // Renamed calculatePortfolioValues to recalculateAndStorePortfolioHistory
   recalculateAndStorePortfolioHistory,
   getPortfolioValues,
@@ -40,12 +41,12 @@ router.get('/transactions', getTransactions);
 router.get('/baseline-prices-2025', getBaselinePrices2025);
 router.get('/returns-dynamics', getPortfolioReturnsDynamics);
 router.get('/benchmark-history', getBenchmarkHistory);
-router.get('/strategy-advisor', getStrategyAdvisorData);
-router.get('/etf-strategy', getEtfStrategyData);
-router.get('/crypto-strategy', getCryptoStrategyData);
-router.get('/strategy-portfolios', getStrategyPortfolios);
-router.post('/allocate-transaction', allocateTransactionToStrategies);
-router.post('/allocate-stock-to-strategies', allocateStockToStrategies);
+router.get('/strategy-advisor', requireAdmin, getStrategyAdvisorData);
+router.get('/etf-strategy', requireAdmin, getEtfStrategyData);
+router.get('/crypto-strategy', requireAdmin, getCryptoStrategyData);
+router.get('/strategy-portfolios', requireAdmin, getStrategyPortfolios);
+router.post('/allocate-transaction', requireAdmin, allocateTransactionToStrategies);
+router.post('/allocate-stock-to-strategies', requireAdmin, allocateStockToStrategies);
 router.get('/data-status', getDataStatus);
 router.post('/addTransaction', addTransaction);
 router.put('/transactions/:id', updateTransaction);

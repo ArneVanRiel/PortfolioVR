@@ -1315,7 +1315,7 @@ const runPythonSecScript = async (req, res) => {
         return res.status(400).json({ message: 'Ticker symbol is required.' });
     }
 
-    const pythonScriptPath = 'c:\Arne\ArneVR\PortfolioVR\backend\insertDataToDatabaseFromSec20250302.py';
+    const pythonScriptPath = process.env.SEC_PYTHON_SCRIPT_PATH || require('path').join(__dirname, '..', 'insertDataToDatabaseFromSec20250302.py');
 
     try {
         const pythonProcess = spawn('python', [pythonScriptPath, ticker]);

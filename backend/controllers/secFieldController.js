@@ -1,7 +1,7 @@
 const axios = require('axios');
 
 // Headers voor SEC API-verzoeken (User-Agent is verplicht)
-const HEADERS = { 'User-Agent': "arne.van.riel@hotmail.be" };
+const HEADERS = { 'User-Agent': process.env.SEC_USER_AGENT || 'PortfolioVR/1.0 (contact@portfoliovr.app)' };
 
 // Helper functie om het CIK-nummer op te halen (hergebruikt logica)
 const getCik = async (ticker) => {

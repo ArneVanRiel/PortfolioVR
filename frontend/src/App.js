@@ -99,6 +99,7 @@ const getStoredPermissions = () => {
 
   if (isRealAdmin) {
     return {
+      canViewBudget: true,
       canViewDashboard: true,
       canViewPortfolio: true,
       canUseStockStrategy: true,
@@ -116,6 +117,7 @@ const getStoredPermissions = () => {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
+        canViewBudget: false,
         canViewDashboard: false,
         canViewPortfolio: true,
         canUseStockStrategy: false,
@@ -131,6 +133,7 @@ const getStoredPermissions = () => {
     }
   } catch (e) { }
   return {
+    canViewBudget: false,
     canViewDashboard: false,
     canViewPortfolio: true,
     canUseStockStrategy: false,
@@ -284,7 +287,7 @@ function App() {
   }, [isIncognito, isDemo]);
 
   const isLoginPage = location.pathname === '/login';
-  const user = { name: localStorage.getItem('username') || 'Arne' }; // Ophalen uit auth data
+  const user = { name: localStorage.getItem('username') || 'Gebruiker' }; // Ophalen uit auth data
 
   return (
     <div className="flex flex-col h-screen bg-gray-50/50 font-sans text-gray-900 overflow-hidden">
@@ -365,17 +368,19 @@ function App() {
                     <span>Portfolio</span>
                   </Link>
                 )}
-                <Link
-                  to="/budget"
-                  className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
-                    location.pathname.startsWith('/budget')
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
-                  }`}
-                >
-                  <i className="ph-fill ph-wallet text-base"></i>
-                  <span>Budget</span>
-                </Link>
+                {(isAdmin || Boolean(permissions.canViewBudget)) && (
+                  <Link
+                    to="/budget"
+                    className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
+                      location.pathname.startsWith('/budget')
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                    }`}
+                  >
+                    <i className="ph-fill ph-wallet text-base"></i>
+                    <span>Budget</span>
+                  </Link>
+                )}
                 {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
                   <Link
                     to="/strategy-builder"
@@ -474,10 +479,12 @@ function App() {
                 </button>
               )}
 
-              {/* Belegd bedrag + Beschikbare cash (voor Enkel Budget: enkel Totaal Cash) */}
-              <div className="flex items-center space-x-1 sm:space-x-3">
-                <HeaderBalanceDisplay budgetOnly={!isAdmin && permissions.canViewPortfolio === false} />
-              </div>
+              {/* Belegd bedrag + Beschikbare cash (enkel voor gebruikers met budget/admin toegang) */}
+              {(isAdmin || Boolean(permissions.canViewBudget)) && (
+                <div className="flex items-center space-x-1 sm:space-x-3">
+                  <HeaderBalanceDisplay budgetOnly={!isAdmin && permissions.canViewPortfolio === false} />
+                </div>
+              )}
 
               {/* Data & Sync Status Indicator (enkel voor gebruikers met Portfolio/Aandelen toegang) */}
               {!isDemo && (isAdmin || permissions.canViewPortfolio !== false) && (
@@ -486,8 +493,8 @@ function App() {
                 </div>
               )}
 
-              {/* Meldingen element (ook voor budget_only: saldo-check & gedeelde uitnodigingen) */}
-              {!isDemo && (
+              {/* Meldingen element (enkel voor admin of gebruikers met meldingen/budget) */}
+              {!isDemo && (isAdmin || Boolean(permissions.canReceiveStrategyAlerts) || Boolean(permissions.canViewBudget)) && (
                 <NotificationBell
                   budgetOnly={!isAdmin && permissions.canViewPortfolio === false}
                   showStrategyAlerts={isAdmin || permissions.canReceiveStrategyAlerts !== false}
@@ -677,33 +684,6 @@ function App() {
         </header>
       )}
 
-      {/* Banner wanneer Beheerder in 'Bekijk als Gebruiker' modus zit */}
-      {!isLoginPage && isPreviewMode && (
-        <div className="bg-amber-500 text-white px-3 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xs z-40 shrink-0">
-          <div className="flex items-center gap-2">
-            <i className="ph-fill ph-eye text-base"></i>
-            <span>
-              Gebruikersweergave actief: je bekijkt de app nu precies zoals een gebruiker met de rol <strong>{previewRoleName}</strong> (enkel het Beheerderspaneel blijft voor jou zichtbaar).
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Link
-              to="/admin"
-              className="px-2.5 py-1 bg-amber-700/80 hover:bg-amber-800 text-white rounded-lg text-[11px] font-extrabold transition-colors"
-            >
-              Naar Beheerpaneel
-            </Link>
-            <button
-              type="button"
-              onClick={stopAdminPreview}
-              className="px-2.5 py-1 bg-white text-amber-900 hover:bg-amber-50 rounded-lg text-[11px] font-black transition-colors shadow-2xs"
-            >
-              ✕ Weergave Uitzetten
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Banner voor nieuwe gebruikers met een tijdelijk wachtwoord */}
       {!isLoginPage && mustChangePassword && !isRealAdmin && (
         <div className="bg-indigo-600 text-white px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-xs z-40 shrink-0">
@@ -734,10 +714,10 @@ function App() {
               <Route path='/analysis/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewAnalysis)) ? <Analysis /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
               <Route path='/strategy-builder/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewStrategyBuilder)) ? <StrategyStudioPage /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
               <Route path='/portfolio' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioManager /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
-              <Route path='/budget' element={<ProtectedRoute><CashflowBudgetPage /></ProtectedRoute>} />
+              <Route path='/budget' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewBudget)) ? <CashflowBudgetPage /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/portfolio-settings' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioSettings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
-              <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
-              <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
+              <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
+              <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/profile' element={<ProtectedRoute><Profile /></ProtectedRoute>} />
               {/* Fallback route voor onbekende urls */}
               <Route path='*' element={<Navigate to={(isAdmin || Boolean(permissions.canViewDashboard)) ? "/dashboard" : (isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />} />
@@ -753,9 +733,11 @@ function App() {
                 Portfolio
               </MobileBottomLink>
             )}
-            <MobileBottomLink to="/budget" iconClass="ph-fill ph-wallet" isActive={location.pathname.startsWith('/budget')}>
-              Budget
-            </MobileBottomLink>
+            {(isAdmin || Boolean(permissions.canViewBudget)) && (
+              <MobileBottomLink to="/budget" iconClass="ph-fill ph-wallet" isActive={location.pathname.startsWith('/budget')}>
+                Budget
+              </MobileBottomLink>
+            )}
             {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
               <MobileBottomLink to="/strategy-builder" iconClass="ph-fill ph-sliders-horizontal" isActive={location.pathname.startsWith('/strategy-builder')}>
                 Strategie builder
@@ -769,11 +751,6 @@ function App() {
             {(isAdmin || Boolean(permissions.canViewDashboard)) && (
               <MobileBottomLink to="/dashboard" iconClass="ph-fill ph-squares-four" isActive={location.pathname === '/dashboard' || location.pathname === '/'}>
                 Dashboard
-              </MobileBottomLink>
-            )}
-            {isPreviewMode && (
-              <MobileBottomLink to="/admin" iconClass="ph-fill ph-shield-check" isActive={location.pathname.startsWith('/admin')}>
-                Beheer
               </MobileBottomLink>
             )}
           </nav>

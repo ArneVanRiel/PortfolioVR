@@ -39,6 +39,7 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
 
   const fileInputRef = useRef(null);
   const uid = localStorage.getItem('userID') || 1;
+  const isAdmin = (Number(uid) === 1 || localStorage.getItem('role') === 'admin') && !localStorage.getItem('admin_preview_role');
 
   // Datum & tijd helpers voor versheid
   const formatTimeAgo = (dateStr) => {
@@ -71,8 +72,9 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
     return new Date(dateStr).toLocaleDateString('nl-BE', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  // Haal opgeslagen instellingen op
+  // Haal opgeslagen instellingen op (alleen voor Admin; gewone gebruikers gebruiken CSV/Excel upload)
   const fetchSettings = async () => {
+    if (!isAdmin) return;
     try {
       const res = await http.get(`/brokers/credentials?userId=${uid}`);
       const map = {};
@@ -1058,11 +1060,10 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
         try {
           const cashCurr = detectedCash.currency || (selectedBroker === 'etoro' ? 'USD' : 'EUR');
           const cashSym = cashCurr === 'USD' ? '$' : '€';
-          await http.post('/brokers/credentials', {
+          await http.post('/brokers/cash', {
             brokerName: detectedCash.broker || (selectedBroker === 'etoro' ? 'eToro' : 'Degiro'),
             cashBalance: detectedCash.amount,
-            cashCurrency: cashCurr,
-            userId: uid
+            cashCurrency: cashCurr
           });
           toast.success(`Cash saldo bijgewerkt naar ${cashSym} ${detectedCash.amount.toFixed(2)}!`);
         } catch (cashErr) {
@@ -1490,7 +1491,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* 3. API KOPPELING */}
+              {/* 3. API KOPPELING (Admin-only in MVP; gewone gebruikers gebruiken CSV/Excel upload) */}
+              {isAdmin && (
               <div className="p-6 bg-white rounded-3xl border border-gray-200 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1562,6 +1564,7 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                   </button>
                 </form>
               </div>
+              )}
 
             </div>
 
@@ -1601,7 +1604,9 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* Directe DeGiro Cash Saldo Aanpassing */}
+              {/* Directe DeGiro Cash Saldo Aanpassing & Live API (Admin-only in MVP) */}
+              {isAdmin && (
+              <>
               <div className="p-5 bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-50 rounded-3xl border border-blue-200 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -1614,7 +1619,7 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                     </div>
                   </div>
                   <span className="text-xs font-bold text-blue-900 bg-white px-2.5 py-1 rounded-lg border border-blue-200">
-                    Huidig: €{brokerSettings['degiro']?.cash_balance ? parseFloat(brokerSettings['degiro'].cash_balance).toFixed(2) : '316.84'}
+                    Huidig: €{brokerSettings['degiro']?.cash_balance ? parseFloat(brokerSettings['degiro'].cash_balance).toFixed(2) : '0.00'}
                   </span>
                 </div>
 
@@ -1790,6 +1795,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                   </form>
                 )}
               </div>
+              </>
+              )}
 
               {/* OPTIE B: HANDMATIGE DEGIRO CSV OF EXCEL UPLOAD (VOOR GEBRUIKERS DIE GEEN API WILLEN) */}
               <div className="p-6 bg-slate-50/80 rounded-3xl border border-gray-200 space-y-4">

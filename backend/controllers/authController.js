@@ -9,12 +9,37 @@ const {
     buildUserPermissions,
     DEFAULT_PERMISSIONS_BY_MODE
 } = require('../middleware/authMiddleware');
+const {
+    isPublicAccessEnabled,
+    setPublicAccessEnabled,
+    getAppSettings,
+    PUBLIC_ACCESS_DISABLED_MESSAGE
+} = require('../config/appSettings');
 
 // In-memory store voor OTP's
 const otpStore = new Map();
 
 // Standaard systeemrollen die automatisch in PF_Roles worden gezet
 const SYSTEM_DEFAULT_ROLES = [
+    {
+        role_key: 'fiscus_beta',
+        role_name: '🧾 Bèta Belegger (Portfolio & Fiscus)',
+        description: 'Strakke MVP-rol voor externe gebruikers: enkel Overzicht, Transacties (CSV-Import) en Belgische Fiscus (TOB, Dividenden & Meerwaardebelasting 2026).',
+        is_system: 1,
+        permissions: {
+            canViewBudget: false,
+            canViewPortfolio: true,
+            canViewDashboard: false,
+            canUseStockStrategy: false,
+            canUseEtfStrategy: false,
+            canViewStrategyBuilder: false,
+            canViewAnalysis: false,
+            canViewScreener: false,
+            canViewFormulas: false,
+            canEditSystemData: false,
+            canReceiveStrategyAlerts: false,
+        }
+    },
     {
         role_key: 'budget_only',
         role_name: '💳 Enkel Budget & Cashflow',
@@ -273,19 +298,24 @@ const loginStep1 = async (req, res) => {
       return res.status(401).json({ message: 'Gebruiker niet gevonden of onjuist wachtwoord' });
     }
 
+    const resolved = await resolvePermissionsForUserRow(user);
+    if (resolved.role !== 'admin') {
+      const publicEnabled = await isPublicAccessEnabled();
+      if (!publicEnabled) {
+        return res.status(403).json({
+          message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+          code: 'PUBLIC_ACCESS_DISABLED'
+        });
+      }
+    }
+
     // Direct veilig inloggen met wachtwoord (tenzij ENABLE_EMAIL_OTP=true expliciet is ingeschakeld)
     const requireEmailOtp = String(process.env.ENABLE_EMAIL_OTP || '').toLowerCase() === 'true';
     if (!requireEmailOtp) {
-      const resolved = await resolvePermissionsForUserRow(user);
-      let userID = user.id;
-      let role = resolved.role;
-      let strategyMode = resolved.strategy_mode;
+      const userID = user.id;
+      const role = resolved.role;
+      const strategyMode = resolved.strategy_mode;
       const permissions = resolved.permissions;
-
-      if (role === 'demo' || username.toLowerCase() === 'demo') {
-        role = 'demo';
-        userID = 1;
-      }
 
       const expiresIn = rememberMe ? '30d' : '12h';
       const token = jwt.sign(
@@ -384,16 +414,20 @@ const loginStep2 = async (req, res) => {
 
         const user = storedOtpData.user;
         const resolved = await resolvePermissionsForUserRow(user);
-        let userID = user.id;
-        let role = resolved.role;
-        let strategyMode = resolved.strategy_mode;
-        const permissions = resolved.permissions;
-
-        // Forceer demo gebruiker naar de data van ArneVR (alleen-lezen)
-        if (role === 'demo' || username.toLowerCase() === 'demo') {
-            role = 'demo';
-            userID = 1;
+        if (resolved.role !== 'admin') {
+            const publicEnabled = await isPublicAccessEnabled();
+            if (!publicEnabled) {
+                otpStore.delete(username);
+                return res.status(403).json({
+                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+                    code: 'PUBLIC_ACCESS_DISABLED'
+                });
+            }
         }
+        const userID = user.id;
+        const role = resolved.role;
+        const strategyMode = resolved.strategy_mode;
+        const permissions = resolved.permissions;
 
         const expiresIn = rememberMe ? '30d' : '1h';
 
@@ -446,10 +480,19 @@ const getMe = async (req, res) => {
         }
 
         const resolved = await resolvePermissionsForUserRow(user);
+        if (resolved.role !== 'admin') {
+            const publicEnabled = await isPublicAccessEnabled();
+            if (!publicEnabled) {
+                return res.status(403).json({
+                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+                    code: 'PUBLIC_ACCESS_DISABLED'
+                });
+            }
+        }
         const role = resolved.role;
         const strategyMode = resolved.strategy_mode;
         const permissions = resolved.permissions;
-        const effectiveUserId = role === 'demo' ? 1 : user.id;
+        const effectiveUserId = user.id;
 
         res.json({
             userID: effectiveUserId,
@@ -542,7 +585,7 @@ const register = async (req, res) => {
             <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
               <h2 style="color: #1e293b; margin-top: 0;">Je bent uitgenodigd voor PortfolioVR</h2>
               <p style="color: #475569; line-height: 1.5;">
-                Arne heeft een persoonlijk account voor je klaargezet op <strong>PortfolioVR</strong>.
+                De beheerder heeft een persoonlijk account voor je klaargezet op <strong>PortfolioVR</strong>.
               </p>
               <div style="background: #f8fafc; padding: 16px; border-radius: 8px; margin: 16px 0; border: 1px solid #e2e8f0;">
                 <p style="margin: 4px 0;"><strong>Gebruikersnaam:</strong> ${username.trim()}</p>
@@ -769,7 +812,7 @@ const updateUserRole = async (req, res) => {
     const { role } = req.body;
 
     if (id === 1 && role !== 'admin') {
-        return res.status(400).json({ message: 'Gebruiker 1 (ArneVR) is de hoofdontwikkelaar en blijft altijd Admin.' });
+        return res.status(400).json({ message: 'De hoofdbeheerder blijft altijd Admin.' });
     }
 
     try {
@@ -801,7 +844,7 @@ const updateUserAccess = async (req, res) => {
     const { role, is_active, newPassword, email } = req.body;
 
     if (id === 1) {
-        return res.status(400).json({ message: 'Gebruiker 1 (ArneVR) heeft als ontwikkelaar altijd volledige toegang.' });
+        return res.status(400).json({ message: 'De hoofdbeheerder heeft altijd volledige toegang.' });
     }
 
     try {
@@ -1007,7 +1050,7 @@ const updateRole = async (req, res) => {
 
 const deleteRole = async (req, res) => {
     const { roleKey } = req.params;
-    if (['admin', 'starter', 'pro', 'demo'].includes(roleKey)) {
+    if (['admin', 'starter', 'pro', 'demo', 'fiscus_beta', 'budget_only'].includes(roleKey)) {
         return res.status(400).json({ message: 'Standaard systeemrollen kunnen niet worden verwijderd (je kunt wel hun rechten aanpassen).' });
     }
 
@@ -1046,7 +1089,7 @@ const deleteRole = async (req, res) => {
 const deleteUser = async (req, res) => {
     const id = Number(req.params.id);
     if (id === 1) {
-        return res.status(400).json({ message: 'Gebruiker 1 (ArneVR) kan niet worden verwijderd.' });
+        return res.status(400).json({ message: 'De hoofdbeheerder kan niet worden verwijderd.' });
     }
 
     try {
@@ -1152,7 +1195,7 @@ const loginProvider = async (req, res) => {
         
         let userID = checkRes.recordset[0]?.user_id || null;
 
-        // Als nog niet gekoppeld in PF_User_Identities, kijk of Arne een gebruiker met dit e-mailadres heeft uitgenodigd
+        // Als nog niet gekoppeld in PF_User_Identities, kijk of er al een account met dit e-mailadres bestaat
         if (!userID && providerEmail) {
             const emailReq = new sql.Request();
             emailReq.input('email', sql.NVarChar, String(providerEmail).trim());
@@ -1194,10 +1237,19 @@ const loginProvider = async (req, res) => {
         }
 
         const resolved = await resolvePermissionsForUserRow(user);
+        if (resolved.role !== 'admin') {
+            const publicEnabled = await isPublicAccessEnabled();
+            if (!publicEnabled) {
+                return res.status(403).json({
+                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+                    code: 'PUBLIC_ACCESS_DISABLED'
+                });
+            }
+        }
         const role = resolved.role;
         const strategyMode = resolved.strategy_mode;
         const permissions = resolved.permissions;
-        const effectiveUserId = role === 'demo' ? 1 : user.id;
+        const effectiveUserId = user.id;
         
         const updateReq = new sql.Request();
         updateReq.input('id', sql.Int, user.id);
@@ -1426,7 +1478,7 @@ const updateMyStrategyMode = async (req, res) => {
         res.json({
             message: strategy_mode === 'portfolio_only'
                 ? 'Modus 1 geactiveerd: Enkel Portfolio Tracking.'
-                : 'Modus 2 geactiveerd: Portfolio + Arne\'s Strategie Advies (Black-Box).',
+                : 'Modus 2 geactiveerd: Portfolio + Strategie Advies (Black-Box).',
             strategy_mode,
             permissions: updatedPermissions
         });
@@ -1436,11 +1488,144 @@ const updateMyStrategyMode = async (req, res) => {
     }
 };
 
+// --- PUBLIEKE TOEGANG & GLOBALE APP-INSTELLINGEN (MASTER-SCHAKELAAR) ---
+const getPublicStatus = async (req, res) => {
+    try {
+        const allowPublicAccess = await isPublicAccessEnabled();
+        res.json({
+            allowPublicAccess,
+            message: allowPublicAccess ? null : PUBLIC_ACCESS_DISABLED_MESSAGE
+        });
+    } catch (error) {
+        console.error('Fout bij ophalen publieke status:', error);
+        res.json({
+            allowPublicAccess: false,
+            message: PUBLIC_ACCESS_DISABLED_MESSAGE
+        });
+    }
+};
+
+const getAppSettingsHandler = async (req, res) => {
+    try {
+        const settings = await getAppSettings();
+        res.json(settings);
+    } catch (error) {
+        console.error('Fout bij ophalen app-instellingen:', error);
+        res.status(500).json({ message: 'Serverfout bij ophalen app-instellingen.' });
+    }
+};
+
+const updateAppSettingsHandler = async (req, res) => {
+    try {
+        const { allowPublicAccess } = req.body;
+        if (typeof allowPublicAccess !== 'boolean') {
+            return res.status(400).json({ message: 'Ongeldige waarde voor allowPublicAccess (verwacht boolean).' });
+        }
+        const updated = await setPublicAccessEnabled(allowPublicAccess);
+        res.json({
+            allowPublicAccess: updated,
+            message: updated
+                ? 'Registreren en aanmelden voor gebruikers staat nu AAN.'
+                : 'Registreren en aanmelden staat nu UIT (enkel beheerders kunnen inloggen).'
+        });
+    } catch (error) {
+        console.error('Fout bij bijwerken app-instellingen:', error);
+        res.status(500).json({ message: 'Serverfout bij opslaan app-instellingen.' });
+    }
+};
+
+const publicRegister = async (req, res) => {
+    try {
+        const publicEnabled = await isPublicAccessEnabled();
+        if (!publicEnabled) {
+            return res.status(403).json({
+                message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+                code: 'PUBLIC_ACCESS_DISABLED'
+            });
+        }
+
+        const { username, email, password } = req.body;
+        const cleanUsername = String(username || '').trim();
+        const cleanEmail = String(email || '').trim().toLowerCase();
+        const cleanPassword = String(password || '').trim();
+
+        if (!cleanUsername || cleanUsername.length < 3) {
+            return res.status(400).json({ message: 'Gebruikersnaam moet minimaal 3 tekens bevatten.' });
+        }
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return res.status(400).json({ message: 'Vul een geldig e-mailadres in.' });
+        }
+        if (cleanPassword.length < 8) {
+            return res.status(400).json({ message: 'Wachtwoord moet minimaal 8 tekens bevatten.' });
+        }
+
+        await ensureRolesTableAndColumns();
+        const { byKey } = await fetchRolesMapFromDb();
+
+        const checkReq = new sql.Request();
+        checkReq.input('username', sql.NVarChar, cleanUsername);
+        checkReq.input('email', sql.NVarChar, cleanEmail);
+        const existingUser = await checkReq.query(
+            'SELECT id FROM PF_Users WHERE LOWER(username) = LOWER(@username) OR LOWER(email) = LOWER(@email)'
+        );
+        if (existingUser.recordset.length > 0) {
+            return res.status(409).json({ message: 'Deze gebruikersnaam of dit e-mailadres is al in gebruik.' });
+        }
+
+        const hashedPassword = await bcrypt.hash(cleanPassword, 10);
+        const betaRole = byKey.get('fiscus_beta') || SYSTEM_DEFAULT_ROLES[0];
+        const perms = betaRole.permissions;
+
+        const insertReq = new sql.Request();
+        insertReq.input('username', sql.NVarChar, cleanUsername);
+        insertReq.input('email', sql.NVarChar, cleanEmail);
+        insertReq.input('password', sql.NVarChar, hashedPassword);
+        insertReq.input('role', sql.NVarChar, 'fiscus_beta');
+        insertReq.input('strategy_mode', sql.NVarChar, 'portfolio_only');
+        insertReq.input('permissions', sql.NVarChar(sql.MAX), JSON.stringify(perms));
+
+        const insertRes = await insertReq.query(`
+            INSERT INTO PF_Users (username, email, password, role, strategy_mode, permissions, is_active, must_change_password, default_currency, created_at)
+            OUTPUT INSERTED.id
+            VALUES (@username, @email, @password, @role, @strategy_mode, @permissions, 1, 0, 'EUR', GETDATE())
+        `);
+
+        const newUserId = insertRes.recordset[0]?.id;
+        const expiresIn = '30d';
+        const token = jwt.sign(
+            { username: cleanUsername, userID: newUserId, actualUserId: newUserId, role: 'fiscus_beta', strategy_mode: 'portfolio_only' },
+            process.env.JWT_SECRET,
+            { expiresIn }
+        );
+
+        res.status(201).json({
+            message: 'Account succesvol aangemaakt!',
+            token,
+            username: cleanUsername,
+            userID: newUserId,
+            role: 'fiscus_beta',
+            role_name: betaRole.role_name,
+            strategy_mode: 'portfolio_only',
+            permissions: perms,
+            must_change_password: false,
+            default_currency: 'EUR',
+            expiresIn
+        });
+    } catch (error) {
+        console.error('Fout bij publieke registratie:', error);
+        res.status(500).json({ message: 'Serverfout bij het aanmaken van je account.' });
+    }
+};
+
 module.exports = { 
     loginStep1, 
     loginStep2, 
     getMe,
-    register, 
+    register,
+    publicRegister,
+    getPublicStatus,
+    getAppSettingsHandler,
+    updateAppSettingsHandler,
     getProfile, 
     updateProfile, 
     updatePassword, 

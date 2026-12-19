@@ -52,11 +52,26 @@ function TransactionForm({ onSuccess, onCancel, transactionToEdit, initialStockI
     const dropdownRef = useRef(null);
 
     useEffect(() => {
+        const isRealAdmin = Number(localStorage.getItem('userID')) === 1 || localStorage.getItem('role') === 'admin';
+        const isPreviewMode = isRealAdmin && Boolean(localStorage.getItem('admin_preview_role'));
+        let canUseStrategy = isRealAdmin && !isPreviewMode;
+        if (!canUseStrategy) {
+            try {
+                const rawPerms = isPreviewMode
+                    ? localStorage.getItem('admin_preview_permissions')
+                    : localStorage.getItem('user_permissions');
+                const parsed = rawPerms ? JSON.parse(rawPerms) : {};
+                canUseStrategy = Boolean(parsed.canUseStockStrategy || parsed.canUseEtfStrategy);
+            } catch {}
+        }
+
         Promise.all([
             http.get('/stocks'),
             http.get('/watchlist/asset-types'),
             http.get('/brokers').catch(() => ({ data: null })),
-            http.get('/strategies/my-config').catch(() => ({ data: null }))
+            canUseStrategy
+                ? http.get('/strategies/my-config').catch(() => ({ data: null }))
+                : Promise.resolve({ data: null })
         ]).then(([stocksRes, typesRes, brokersRes, stratCfgRes]) => {
             const sortedStocks = (stocksRes.data || []).sort((a, b) => (a.ticker || '').localeCompare(b.ticker || ''));
             setStocks(sortedStocks);

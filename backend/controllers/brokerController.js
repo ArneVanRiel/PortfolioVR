@@ -1228,6 +1228,13 @@ const getLedgerMetadata = async (req, res) => {
     }
 };
 
+// Veilig cash-only endpoint voor gewone gebruikers (slaat enkel vrije broker-cash uit CSV op, nooit API-keys)
+const saveBrokerCashOnly = async (req, res) => {
+    const { brokerName, cashBalance, cashCurrency } = req.body || {};
+    req.body = { brokerName, cashBalance, cashCurrency };
+    return saveBrokerSettings(req, res);
+};
+
 module.exports = { 
     getAllBrokers, 
     createBroker, 
@@ -1235,6 +1242,7 @@ module.exports = {
     deleteBroker,
     getBrokerSettings,
     saveBrokerSettings,
+    saveBrokerCashOnly,
     disconnectBroker,
     syncEtoroData,
     syncEtoroDataInternal,

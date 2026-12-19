@@ -57,7 +57,15 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
         // 2. Loop door alle transacties voor TOB, Dividenden en Kosten
         transactions.forEach(t => {
             const broker = String(t.broker_name || t._brokerName || '').toLowerCase();
-            const isEtoro = broker.includes('etoro') || Number(t.broker_id) === 1;
+            // Buitenlandse brokers zonder automatische Belgische TOB-inhouding (manuele aangifte)
+            const isManualTobBroker =
+                broker.includes('etoro') ||
+                broker.includes('trading 212') ||
+                broker.includes('trading212') ||
+                broker.includes('ibkr') ||
+                broker.includes('interactive brokers') ||
+                broker.includes('freedom24') ||
+                (!broker && Number(t.broker_id) === 1);
             
             const quantity = parseFloat(t.quantity) || 0;
             const price = parseFloat(t.price) || 0;
@@ -108,7 +116,7 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                 const tobCostEur = valueEur * rate;
                 const tobCostDisplay = displayCurrency === 'EUR' ? tobCostEur : (tobCostEur * exRate);
 
-                if (isEtoro) {
+                if (isManualTobBroker) {
                     manualTob += tobCostDisplay;
 
                     const dateObj = new Date(t.purchase_time);
@@ -400,6 +408,14 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
 
     return (
         <div className="space-y-6 animate-fade-in">
+            {/* Fiscale disclaimer */}
+            <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+                <i className="ph-fill ph-info text-amber-600 text-base shrink-0 mt-0.5"></i>
+                <p className="leading-relaxed">
+                    <strong>Indicatief fiscaal overzicht:</strong> De berekeningen voor beurstaks (TOB), dividenden en meerwaardebelasting (FIFO 2026) dienen als hulpmiddel op basis van jouw ingevoerde transacties en vormen geen officieel belasting- of beleggingsadvies. Controleer bedragen altijd vóór je officiële aangifte bij FOD Financiën.
+                </p>
+            </div>
+
             {/* Top Kaarten: Fiscale Samenvatting */}
             <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-6">

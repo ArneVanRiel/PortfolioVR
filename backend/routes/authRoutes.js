@@ -5,7 +5,11 @@ const {
     loginStep1, 
     loginStep2, 
     getMe,
-    register, 
+    register,
+    publicRegister,
+    getPublicStatus,
+    getAppSettingsHandler,
+    updateAppSettingsHandler,
     getProfile, 
     updateProfile, 
     updatePassword, 
@@ -28,11 +32,17 @@ const {
 const verifyToken = require('../middleware/authMiddleware');
 const { requireAdmin, blockDemoWrites } = verifyToken;
 
-// Publieke inlog-endpoints (enkel voor bestaande, door Admin aangemaakte accounts)
+// Publieke status & inlog/registratie endpoints (beheerd door master-schakelaar allow_public_access)
+router.get('/public-status', getPublicStatus);
+router.post('/public-register', publicRegister);
 router.post('/login-step1', loginStep1);
 router.post('/login-step2', loginStep2);
 router.post('/logout', logout);
 router.post('/provider/login', loginProvider);
+
+// Globale app-instellingen (Admin-only, o.a. master-schakelaar registreren/aanmelden)
+router.get('/app-settings', verifyToken, requireAdmin, getAppSettingsHandler);
+router.put('/app-settings', verifyToken, requireAdmin, updateAppSettingsHandler);
 
 // Actuele sessie & rechten van ingelogde gebruiker
 router.get('/me', verifyToken, getMe);
@@ -55,7 +65,7 @@ router.post('/roles', verifyToken, requireAdmin, createRole);
 router.put('/roles/:roleKey', verifyToken, requireAdmin, updateRole);
 router.delete('/roles/:roleKey', verifyToken, requireAdmin, deleteRole);
 
-// Admin-only endpoints (enkel User 1 / Arne mag accounts aanmaken, bekijken, wijzigen of verwijderen)
+// Admin-only endpoints (enkel Beheerder mag accounts aanmaken, bekijken, wijzigen of verwijderen)
 router.post('/register', verifyToken, requireAdmin, register);
 router.get('/users', verifyToken, requireAdmin, getAllUsers);
 router.put('/users/:id/role', verifyToken, requireAdmin, updateUserRole);

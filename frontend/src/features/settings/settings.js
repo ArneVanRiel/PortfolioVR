@@ -161,6 +161,10 @@ function Settings() {
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
 
+    // Globale app-instelling: master-schakelaar voor registreren & aanmelden
+    const [allowPublicAccess, setAllowPublicAccess] = useState(false);
+    const [savingPublicAccess, setSavingPublicAccess] = useState(false);
+
     // Gebruikers & Rollen states
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState(DEFAULT_FALLBACK_ROLES);
@@ -196,19 +200,37 @@ function Settings() {
 
     const fetchUsersAndRoles = useCallback(async () => {
         try {
-            const [usersRes, rolesRes] = await Promise.all([
+            const [usersRes, rolesRes, appSettingsRes] = await Promise.all([
                 http.get("/auth/users"),
-                http.get("/auth/roles").catch(() => ({ data: DEFAULT_FALLBACK_ROLES }))
+                http.get("/auth/roles").catch(() => ({ data: DEFAULT_FALLBACK_ROLES })),
+                http.get("/auth/app-settings").catch(() => ({ data: { allowPublicAccess: false } }))
             ]);
             setUsers(usersRes.data || []);
             if (rolesRes.data && rolesRes.data.length > 0) {
                 setRoles(rolesRes.data);
                 localStorage.setItem("all_roles_cache", JSON.stringify(rolesRes.data));
             }
+            if (appSettingsRes?.data && typeof appSettingsRes.data.allowPublicAccess === "boolean") {
+                setAllowPublicAccess(appSettingsRes.data.allowPublicAccess);
+            }
         } catch (err) {
             console.error("Fout bij ophalen gebruikers en rollen:", err);
         }
     }, []);
+
+    const handleTogglePublicAccess = async () => {
+        const nextVal = !allowPublicAccess;
+        setSavingPublicAccess(true);
+        try {
+            const res = await http.put("/auth/app-settings", { allowPublicAccess: nextVal });
+            setAllowPublicAccess(Boolean(res.data?.allowPublicAccess));
+            toast.success(res.data?.message || (nextVal ? "Publieke toegang ingeschakeld." : "Publieke toegang uitgeschakeld."));
+        } catch (err) {
+            toast.error(err.response?.data?.message || "Kon instelling niet opslaan.");
+        } finally {
+            setSavingPublicAccess(false);
+        }
+    };
 
     useEffect(() => {
         fetchUsersAndRoles();
@@ -620,12 +642,51 @@ function Settings() {
                                     <span>Beheerderspaneel</span>
                                 </h1>
                                 <span className="text-[11px] font-extrabold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full">
-                                    👑 ArneVR
+                                    👑 Beheerder
                                 </span>
                             </div>
                             <p className="text-xs text-gray-500 mt-0.5">
                                 Beheer gebruikersaccounts, stel algemene rechten per rol in en test met één klik wat andere gebruikers zien.
                             </p>
+                        </div>
+                        {/* Master-schakelaar: Gebruikers kunnen registreren/aanmelden */}
+                        <div className="flex items-center justify-between gap-4 px-4 py-3 rounded-xl border bg-gray-50/80 border-gray-200">
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <span className="text-xs font-extrabold text-gray-900">
+                                        Gebruikers kunnen registreren/aanmelden
+                                    </span>
+                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                        allowPublicAccess
+                                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                            : "bg-red-50 text-red-700 border-red-200"
+                                    }`}>
+                                        {allowPublicAccess ? "🟢 Open" : "🔴 Enkel admins"}
+                                    </span>
+                                </div>
+                                <p className="text-[11px] text-gray-500 mt-0.5">
+                                    {allowPublicAccess
+                                        ? "Bètatesters kunnen zelf registreren en inloggen (rol: fiscus_beta)."
+                                        : "Uitgeschakeld: niemand buiten admins kan inloggen of registreren."}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                role="switch"
+                                aria-checked={allowPublicAccess}
+                                disabled={savingPublicAccess}
+                                onClick={handleTogglePublicAccess}
+                                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                                    allowPublicAccess ? "bg-emerald-500" : "bg-gray-300"
+                                }`}
+                                title="Schakel openbare registratie en login in of uit"
+                            >
+                                <span
+                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                        allowPublicAccess ? "translate-x-5" : "translate-x-0"
+                                    }`}
+                                />
+                            </button>
                         </div>
 
                         {/* Snelkiezer: Bekijk app als rol */}

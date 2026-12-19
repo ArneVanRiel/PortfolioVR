@@ -1,6 +1,20 @@
 const jwt = require('jsonwebtoken');
+const { isPublicAccessEnabled, PUBLIC_ACCESS_DISABLED_MESSAGE } = require('../config/appSettings');
 
 const DEFAULT_PERMISSIONS_BY_MODE = {
+  fiscus_beta: {
+    canViewBudget: false,
+    canViewDashboard: false,
+    canViewPortfolio: true,
+    canUseStockStrategy: false,
+    canUseEtfStrategy: false,
+    canViewStrategyBuilder: false,
+    canViewAnalysis: false,
+    canViewScreener: false,
+    canViewFormulas: false,
+    canEditSystemData: false,
+    canReceiveStrategyAlerts: false,
+  },
   budget_only: {
     canViewBudget: true,
     canViewDashboard: false,
@@ -68,13 +82,15 @@ const buildUserPermissions = (roleOrUserObj, strategyMode = 'portfolio_only', ra
     rawPerms = roleOrUserObj.permissions || null;
   }
 
-  // User 1 (ArneVR) en admins hebben altijd 100% toegang tot alles
+  // Admins hebben altijd 100% toegang tot alles
   if (Number(uid) === 1 || role === 'admin') {
     return { ...DEFAULT_PERMISSIONS_BY_MODE.full_access };
   }
 
   let baseMode = DEFAULT_PERMISSIONS_BY_MODE[mode];
-  if (role === 'budget_only') {
+  if (role === 'fiscus_beta') {
+    baseMode = DEFAULT_PERMISSIONS_BY_MODE.fiscus_beta;
+  } else if (role === 'budget_only') {
     baseMode = DEFAULT_PERMISSIONS_BY_MODE.budget_only;
   } else if (!baseMode) {
     if (role === 'starter' || role === 'portfolio_only') {
@@ -119,18 +135,17 @@ const isAdminUser = (reqOrUser) => {
 
 /**
  * Geeft de veilige user_id terug voor database-queries:
- * - ALTIJD de geverifieerde userID uit het JWT-token (of 1 voor demo-account).
+ * - ALTIJD de geverifieerde userID uit het JWT-token.
  * - Query/body parameters zoals ?userId=... worden NOOIT gebruikt om een ander portfolio op te halen.
- *   Hierdoor kan niemand (zelfs niet door een karakter of ID in de URL aan te passen) in het portfolio van een andere gebruiker terechtkomen.
+ * - Valt NOOIT stilzwijgend terug op user_id = 1.
  */
 const getEffectiveUserId = (req) => {
-  if (!req || !req.user) return 1;
-  const tokenUserId = Number(req.user.userID || req.user.id);
-  if (req.user.role === 'demo') return 1;
-  return tokenUserId || 1;
+  if (!req || !req.user) return null;
+  const tokenUserId = Number(req.user.actualUserId || req.user.userID || req.user.id);
+  return Number.isFinite(tokenUserId) && tokenUserId > 0 ? tokenUserId : null;
 };
 
-const verifyToken = (req, res, next) => {
+const verifyToken = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
 
@@ -140,10 +155,22 @@ const verifyToken = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (Number(decoded.userID) === 1) {
+    if (Number(decoded.userID) === 1 || Number(decoded.actualUserId) === 1) {
       decoded.role = 'admin';
     }
     req.user = decoded;
+
+    // Master-schakelaar: als publieke toegang uit staat, mogen enkel admins actieve API-calls doen
+    if (!isAdminUser(decoded)) {
+      const publicEnabled = await isPublicAccessEnabled();
+      if (!publicEnabled) {
+        return res.status(403).json({
+          message: PUBLIC_ACCESS_DISABLED_MESSAGE,
+          code: 'PUBLIC_ACCESS_DISABLED',
+        });
+      }
+    }
+
     next();
   } catch (err) {
     return res.status(401).json({ message: 'Ongeldige of verlopen token. Log opnieuw in.' });
@@ -152,7 +179,7 @@ const verifyToken = (req, res, next) => {
 
 const requireAdmin = (req, res, next) => {
   if (!isAdminUser(req)) {
-    return res.status(403).json({ message: 'Alleen de beheerder (Arne) heeft toegang tot deze actie.' });
+    return res.status(403).json({ message: 'Alleen de beheerder heeft toegang tot deze actie.' });
   }
   next();
 };

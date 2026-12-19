@@ -287,7 +287,9 @@ const PortfolioManager = () => {
         http.get('/balance/available/broker-cash').catch(() => ({ data: null })),
         http.get('/balance/available/latest-balance').catch(() => ({ data: { totalAmount: 0, balances: {} } })),
         http.get(`/portfolio/history-timeline?userId=${uid}${currencyParam}`).catch(() => ({ data: { timeline: [], availableBrokers: [], availableYears: [] } })),
-        http.get(`/portfolio/strategy-portfolios?userId=${uid}`).catch(() => ({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } }))
+        canUseAdvisor
+          ? http.get(`/portfolio/strategy-portfolios?userId=${uid}`).catch(() => ({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } }))
+          : Promise.resolve({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } })
       ]);
       
       if (stratPortRes && stratPortRes.data) {
@@ -1706,18 +1708,36 @@ const PortfolioManager = () => {
     hover: { mode: 'nearest', intersect: true }
   }), [chartView, history, showTransOnChart, filteredTransactions]);
 
-  // --- Tab Configuratie (Snowball Stijl) ---
-  const TABS = [
-    { id: 'common', label: 'Common', icon: 'ph-chart-pie' },
-    ...(canUseAdvisor ? [{ id: 'advisor', label: 'Strategie Assistent', icon: 'ph-sparkle' }] : []),
-    { id: 'diversification', label: 'Diversification', icon: 'ph-chart-polar' },
-    { id: 'dividends', label: 'Dividends', icon: 'ph-money' },
-    { id: 'growth', label: 'Growth', icon: 'ph-trend-up' },
-    { id: 'metrics', label: 'Metrics', icon: 'ph-sliders' },
-    { id: 'transactions', label: 'Transactions', icon: 'ph-list-dashes' },
-    { id: 'income', label: 'Income', icon: 'ph-wallet' },
-    { id: 'taxes', label: 'Taxes', icon: 'ph-wallet' }
-  ];
+  const isFiscusBeta = !isAdmin && (userRole === 'fiscus_beta' || previewRole === 'fiscus_beta');
+
+  // Zorg dat fiscus_beta-gebruikers altijd op één van de 3 MVP-tabs blijven en geen strategie/doel-filters zien
+  useEffect(() => {
+    if (isFiscusBeta && !['common', 'transactions', 'taxes'].includes(activeTab)) {
+      setActiveTab('common');
+    }
+    if (!canUseAdvisor && selectedStrategyPortfolio !== 'ALL') {
+      setSelectedStrategyPortfolio('ALL');
+    }
+  }, [isFiscusBeta, activeTab, canUseAdvisor, selectedStrategyPortfolio]);
+
+  // --- Tab Configuratie ---
+  const TABS = isFiscusBeta
+    ? [
+        { id: 'common', label: 'Overzicht', icon: 'ph-chart-pie' },
+        { id: 'transactions', label: 'Transacties', icon: 'ph-list-dashes' },
+        { id: 'taxes', label: 'Fiscus & TOB', icon: 'ph-wallet' }
+      ]
+    : [
+        { id: 'common', label: 'Common', icon: 'ph-chart-pie' },
+        ...(canUseAdvisor ? [{ id: 'advisor', label: 'Strategie Assistent', icon: 'ph-sparkle' }] : []),
+        { id: 'diversification', label: 'Diversification', icon: 'ph-chart-polar' },
+        { id: 'dividends', label: 'Dividends', icon: 'ph-money' },
+        { id: 'growth', label: 'Growth', icon: 'ph-trend-up' },
+        { id: 'metrics', label: 'Metrics', icon: 'ph-sliders' },
+        { id: 'transactions', label: 'Transactions', icon: 'ph-list-dashes' },
+        { id: 'income', label: 'Income', icon: 'ph-wallet' },
+        { id: 'taxes', label: 'Taxes', icon: 'ph-wallet' }
+      ];
 
   // Lokale filter logica voor de timeframes op de Growth tab (zonder API calls)
   const filterHistoryLocally = (hist, period, start, end) => {
@@ -2101,8 +2121,8 @@ const PortfolioManager = () => {
               );
             })}
 
-            {/* Strategie als apart portfolio / Totaalbeeld (met live waarde per strategie!) */}
-            {activeTab !== 'advisor' && (
+            {/* Strategie als apart portfolio / Totaalbeeld (enkel zichtbaar als gebruiker toegang heeft tot Strategie/Doelen) */}
+            {canUseAdvisor && activeTab !== 'advisor' && (
               <div className="pt-3 mt-2 border-t border-gray-200/80 space-y-0.5">
                 <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-gray-400">
                   Portefeuille View
@@ -2338,7 +2358,7 @@ const PortfolioManager = () => {
         {/* Rechtse deel: Inhoud van de pagina */}
         <div className="flex-1 min-w-0 w-full space-y-5">
           {/* Sub-portfolio Indicator wanneer een specifieke strategie-portefeuille gekozen is */}
-          {selectedStrategyPortfolio !== 'ALL' && activeTab !== 'advisor' && (() => {
+          {canUseAdvisor && selectedStrategyPortfolio !== 'ALL' && activeTab !== 'advisor' && (() => {
             const matchedSub = selectedStrategyPortfolio.startsWith('ENTRY_')
               ? (strategyPortfoliosData?.strategyPortfolios || []).find(p => `ENTRY_${p.activeEntryId}` === selectedStrategyPortfolio)
               : null;
@@ -2396,7 +2416,58 @@ const PortfolioManager = () => {
           )}
 
           {/* --- TAB CONTENT: COMMON --- */}
-          {activeTab === 'common' && (
+          {activeTab === 'common' && !loading && rawTransactions.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-gray-200 shadow-sm p-6 sm:p-10 max-w-3xl mx-auto my-4 text-center space-y-6">
+              <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto text-3xl shadow-2xs">
+                <i className="ph-fill ph-file-csv"></i>
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
+                  Start binnen 30 seconden
+                </h2>
+                <p className="text-sm text-gray-500 max-w-xl mx-auto leading-relaxed">
+                  Upload een CSV- of Excel-export van je broker (zoals <strong>DEGIRO</strong>, <strong>eToro</strong>, <strong>Trading 212</strong>, <strong>IBKR/Lynx</strong> of <strong>Freedom24</strong>) en zie direct je portefeuille, je tweemaandelijkse TOB, je dividenden en je Belgische meerwaardebelasting 2026.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left pt-2">
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
+                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 1</div>
+                  <div className="text-sm font-bold text-gray-900">Upload je CSV</div>
+                  <p className="text-xs text-gray-500">Geen bank- of brokerwachtwoorden nodig. Enkel je exportbestand.</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
+                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 2</div>
+                  <div className="text-sm font-bold text-gray-900">Zuiver grootboek</div>
+                  <p className="text-xs text-gray-500">Dubbele transacties worden automatisch herkend en voorkomen.</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
+                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 3</div>
+                  <div className="text-sm font-bold text-gray-900">Belgische Fiscus</div>
+                  <p className="text-xs text-gray-500">Direct overzicht van TOB, dividenden en FIFO meerwaarde 2026.</p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBrokerSyncOpen(true)}
+                  className="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 text-sm"
+                >
+                  <i className="ph-bold ph-upload-simple text-lg"></i>
+                  <span>Upload je eerste broker-CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAddModalOpen(true)}
+                  className="w-full sm:w-auto px-5 py-3 bg-white hover:bg-gray-50 text-gray-700 font-bold rounded-xl border border-gray-300 transition-all flex items-center justify-center gap-2 text-sm"
+                >
+                  <i className="ph-bold ph-plus text-base"></i>
+                  <span>Handmatig toevoegen</span>
+                </button>
+              </div>
+            </div>
+          ) : activeTab === 'common' && (
         <OverviewTab
           history={history}
           lineData={lineData}

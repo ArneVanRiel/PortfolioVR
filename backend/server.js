@@ -22,6 +22,7 @@ const ideasRoutes = require('./routes/ideasRoutes');
 const cashflowRoutes = require('./routes/cashflowRoutes');
 const authRoutes = require('./routes/authRoutes');
 const verifyToken = require('./middleware/authMiddleware');
+const { requireAdmin } = verifyToken;
 
 const app = express();
 app.use(express.json());
@@ -116,27 +117,27 @@ app.all('/public/cron/update-data', async (req, res, next) => {
   }
 });
 
-// Beveilig alle andere routes met verifyToken
+// Beveilig alle andere routes met verifyToken (+ requireAdmin voor persoonlijke/extra modules)
 app.use('/api', verifyToken, secRoutes);
 app.use('/api/watchlist', verifyToken, watchlistRoutes); 
 app.use('/api/balance/available', verifyToken, availableBalanceRoutes); 
-app.use('/api/fundamental-data', verifyToken, fundamentalDataRoutes);
-app.use('/api/sec', verifyToken, secImportRoutes);
-app.use('/api/calculations', verifyToken, calculationRoutes);
-app.use('/api/alerts', verifyToken, alertsRoutes);
-app.use('/api/sec-fields', verifyToken, secFieldRoutes);
+app.use('/api/fundamental-data', verifyToken, requireAdmin, fundamentalDataRoutes);
+app.use('/api/sec', verifyToken, requireAdmin, secImportRoutes);
+app.use('/api/calculations', verifyToken, requireAdmin, calculationRoutes);
+app.use('/api/alerts', verifyToken, requireAdmin, alertsRoutes);
+app.use('/api/sec-fields', verifyToken, requireAdmin, secFieldRoutes);
 app.use('/api/portfolio', verifyToken, portfolioRoutes);
 app.use('/api/brokers', verifyToken, brokerRoutes);
 app.use('/api/stockexchange', verifyToken, stockExchangeRoutes);
-app.use('/api/screener', verifyToken, screenerRoutes);
-app.use('/api/backtest', verifyToken, backtestRoutes);
-app.use('/api/strategies', strategyRoutes);
+app.use('/api/screener', verifyToken, requireAdmin, screenerRoutes);
+app.use('/api/backtest', verifyToken, requireAdmin, backtestRoutes);
+app.use('/api/strategies', verifyToken, requireAdmin, strategyRoutes);
 app.use('/api/ideas', verifyToken, ideasRoutes);
-app.use('/api/cashflow', verifyToken, cashflowRoutes);
+app.use('/api/cashflow', verifyToken, requireAdmin, cashflowRoutes);
 
 const notificationController = require('./controllers/notificationController');
-app.get('/api/notifications', verifyToken, notificationController.getNotifications);
-app.put('/api/notifications/read', verifyToken, notificationController.markAsRead);
+app.get('/api/notifications', verifyToken, requireAdmin, notificationController.getNotifications);
+app.put('/api/notifications/read', verifyToken, requireAdmin, notificationController.markAsRead);
 
 
 // Algemene foutafhandeling

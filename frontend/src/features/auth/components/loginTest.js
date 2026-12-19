@@ -5,12 +5,20 @@ import { useNavigate } from 'react-router-dom';
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
 
 const LoginPageTest = () => {
+    const [mode, setMode] = useState('login'); // 'login' | 'register'
     const [step, setStep] = useState(1); // 1 = inloggegevens, 2 = OTP
     const [username, setUsername] = useState('');
+    const [email, setEmail] = useState('');
     const [password, setPassword] = useState(''); 
+    const [confirmPassword, setConfirmPassword] = useState('');
     const [otp, setOtp] = useState('');
     const [rememberMe, setRememberMe] = useState(true);
     
+    const [allowPublicAccess, setAllowPublicAccess] = useState(false);
+    const [publicAccessChecked, setPublicAccessChecked] = useState(false);
+    const [publicAccessMessage, setPublicAccessMessage] = useState(
+        'Registreren en aanmelden staat momenteel uit. De app is tijdelijk enkel toegankelijk voor beheerders.'
+    );
     const [loading, setLoading] = useState(false);
     const [alert, setAlert] = useState(null);
     
@@ -20,6 +28,28 @@ const LoginPageTest = () => {
     });
 
     const navigate = useNavigate();
+
+    // Haal bij laden de publieke toegangsstatus (master-schakelaar) op
+    useEffect(() => {
+        let active = true;
+        axios.get(`${API_URL}/auth/public-status`)
+            .then((res) => {
+                if (!active) return;
+                const enabled = Boolean(res.data?.allowPublicAccess);
+                setAllowPublicAccess(enabled);
+                if (res.data?.message) {
+                    setPublicAccessMessage(res.data.message);
+                }
+            })
+            .catch(() => {
+                if (!active) return;
+                setAllowPublicAccess(false);
+            })
+            .finally(() => {
+                if (active) setPublicAccessChecked(true);
+            });
+        return () => { active = false; };
+    }, []);
 
     // Verwijder de alert automatisch na 4 seconden
     useEffect(() => {
@@ -239,26 +269,149 @@ const LoginPageTest = () => {
         }
     };
 
+    // Publieke registratie (beschermd door master-schakelaar op backend)
+    const handlePublicRegister = async (e) => {
+        e.preventDefault();
+        if (!allowPublicAccess) {
+            setAlert({ type: 'error', message: publicAccessMessage });
+            return;
+        }
+        if (!username.trim() || !email.trim() || !password) {
+            setAlert({ type: 'error', message: 'Vul gebruikersnaam, e-mailadres en wachtwoord in.' });
+            return;
+        }
+        if (password.length < 8) {
+            setAlert({ type: 'error', message: 'Wachtwoord moet minimaal 8 tekens bevatten.' });
+            return;
+        }
+        if (password !== confirmPassword) {
+            setAlert({ type: 'error', message: 'De wachtwoorden komen niet overeen.' });
+            return;
+        }
+        setLoading(true);
+        setAlert(null);
+        try {
+            const response = await axios.post(`${API_URL}/auth/public-register`, {
+                username: username.trim(),
+                email: email.trim(),
+                password
+            });
+            if (response.data?.token) {
+                const { token, userID, role, username: resolvedName, strategy_mode, permissions, default_currency, must_change_password } = response.data;
+                handleLoginSuccess(token, userID, role, resolvedName || username.trim(), strategy_mode, permissions, default_currency, must_change_password);
+            }
+        } catch (error) {
+            setAlert({ type: 'error', message: error.response?.data?.message || 'Registreren is momenteel niet mogelijk.' });
+        } finally {
+            setLoading(false);
+        }
+    };
+
     return (
-        <div className="flex h-screen w-full items-center justify-center bg-gray-50/50 -mt-16">
+        <div className="flex min-h-screen w-full items-center justify-center bg-gray-50/50 py-8 px-4">
             <div className="w-full max-w-md bg-white rounded-xl shadow-lg p-8 border border-gray-100 relative">
                 
-                <div className="text-center mb-8">
+                <div className="text-center mb-6">
                     <h2 className="text-3xl font-bold text-gray-800">
                         Portfolio<span className="text-blue-500">VR</span>
                     </h2>
-                    <p className="text-gray-500 mt-2">
-                        {step === 1 ? 'Log in op je account' : 'Voer je verificatiecode in'}
+                    <p className="text-gray-500 mt-2 text-sm">
+                        {step === 2
+                            ? 'Voer je verificatiecode in'
+                            : mode === 'register'
+                                ? 'Maak een nieuw account aan'
+                                : 'Log in op je account'}
                     </p>
                 </div>
 
+                {step === 1 && (
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg mb-5">
+                        <button
+                            type="button"
+                            onClick={() => { setMode('login'); setAlert(null); }}
+                            className={`py-2 text-sm font-semibold rounded-md transition-all ${
+                                mode === 'login' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+                            }`}
+                        >
+                            Inloggen
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => { setMode('register'); setAlert(null); }}
+                            className={`py-2 text-sm font-semibold rounded-md transition-all ${
+                                mode === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+                            }`}
+                        >
+                            Registreren
+                        </button>
+                    </div>
+                )}
+
+                {publicAccessChecked && !allowPublicAccess && (
+                    <div className="mb-5 p-3 rounded-lg text-xs border bg-amber-50 text-amber-800 border-amber-200 font-medium leading-relaxed">
+                        🔒 {publicAccessMessage}
+                    </div>
+                )}
+
                 {alert && (
-                    <div className={`mb-6 p-3 rounded-lg text-sm border font-medium ${alert.type === 'error' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200'}`}>
+                    <div className={`mb-5 p-3 rounded-lg text-sm border font-medium ${alert.type === 'error' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200'}`}>
                         {alert.message}
                     </div>
                 )}
 
-                {step === 1 && (
+                {step === 1 && mode === 'register' && (
+                    <form onSubmit={handlePublicRegister} className="space-y-4">
+                        <div>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1">Gebruikersnaam</label>
+                            <input
+                                type="text"
+                                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                                value={username}
+                                onChange={(e) => setUsername(e.target.value)}
+                                placeholder="Kies een gebruikersnaam"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1">E-mailadres</label>
+                            <input
+                                type="email"
+                                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="naam@voorbeeld.be"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1">Wachtwoord (min. 8 tekens)</label>
+                            <input
+                                type="password"
+                                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="••••••••"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1">Bevestig wachtwoord</label>
+                            <input
+                                type="password"
+                                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                                value={confirmPassword}
+                                onChange={(e) => setConfirmPassword(e.target.value)}
+                                placeholder="••••••••"
+                            />
+                        </div>
+                        <button
+                            type="submit"
+                            disabled={loading}
+                            className="w-full bg-blue-600 text-white font-semibold py-2.5 rounded-lg hover:bg-blue-700 transition-colors shadow-sm disabled:opacity-50"
+                        >
+                            {loading ? 'Bezig...' : 'Account aanmaken'}
+                        </button>
+                    </form>
+                )}
+
+                {step === 1 && mode === 'login' && (
                     <div className="space-y-5">
                         {preferredMethod === 'google' && (
                             <div className="text-center py-4 flex flex-col items-center justify-center gap-3">

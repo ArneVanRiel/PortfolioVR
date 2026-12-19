@@ -3,7 +3,7 @@ const axios = require('axios');
 const { sql } = require('../config/database');
 const { getCik, getFinancialData, processFinancialData } = require('./secImportController');
 
-const HEADERS = { 'User-Agent': "arne.van.riel@hotmail.be" };
+const HEADERS = { 'User-Agent': process.env.SEC_USER_AGENT || 'PortfolioVR/1.0 (contact@portfoliovr.app)' };
 
 // Helper om gemiddelde te berekenen
 const calculateMean = (arr) => {

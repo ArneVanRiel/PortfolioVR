@@ -2,12 +2,13 @@
 const express = require('express');
 const router = express.Router();
 const { getAllStocks, createStock, updateStock, deleteStock, searchGlobalTickers, ensureStockFromGlobal } = require('../controllers/secController');
+const { requireAdmin } = require('../middleware/authMiddleware');
 
 router.get('/stocks', getAllStocks);
 router.get('/stocks/search-global', searchGlobalTickers);
 router.post('/stocks/ensure', ensureStockFromGlobal);
-router.post('/stocks', createStock);
-router.put('/stocks/:id', updateStock);
-router.delete('/stocks/:id', deleteStock);
+router.post('/stocks', requireAdmin, createStock);
+router.put('/stocks/:id', requireAdmin, updateStock);
+router.delete('/stocks/:id', requireAdmin, deleteStock);
 
 module.exports = router;

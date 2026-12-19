@@ -1,7 +1,7 @@
 const axios = require('axios');
 const { sql, config } = require('../config/database');
 
-const HEADERS = { 'User-Agent': "PortfolioVR arne.van.riel@hotmail.be" };
+const HEADERS = { 'User-Agent': process.env.SEC_USER_AGENT || 'PortfolioVR/1.0 (contact@portfoliovr.app)' };
 
 const { getCik, getFinancialData, processFinancialData, saveProcessedDataToDb } = require('./secImportController');
 const { calculateAndSaveStockHistory } = require('./screenerController');

@@ -3,7 +3,7 @@ const axios = require('axios');
 const { sql } = require('../config/database');
 
 // Headers voor SEC API-verzoeken (User-Agent is verplicht door SEC)
-const HEADERS = { 'User-Agent': "arne.van.riel@hotmail.be" };
+const HEADERS = { 'User-Agent': process.env.SEC_USER_AGENT || 'PortfolioVR/1.0 (contact@portfoliovr.app)' };
 
 // Data mapping met fallback sleutels en berekeningen, analoog aan het Python script
 const FIELDS_TO_CHECK = {
