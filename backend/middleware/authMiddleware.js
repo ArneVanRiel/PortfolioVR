@@ -1,71 +1,88 @@
 const jwt = require('jsonwebtoken');
+const { sql } = require('../config/database');
 const { isPublicAccessEnabled, PUBLIC_ACCESS_DISABLED_MESSAGE } = require('../config/appSettings');
+
+const ALL_TRUE_PERMISSIONS = {
+  canViewBudget: true,
+  canViewDashboard: true,
+  canViewPortfolio: true,
+  canViewPortfolioOverview: true,
+  canViewPortfolioTransactions: true,
+  canViewPortfolioTaxes: true,
+  canViewPortfolioDiversification: true,
+  canViewPortfolioDividends: true,
+  canViewPortfolioGrowth: true,
+  canViewPortfolioMetrics: true,
+  canViewPortfolioIncome: true,
+  canUseBrokerApiSync: true,
+  canUseStockStrategy: true,
+  canUseEtfStrategy: true,
+  canViewStrategyBuilder: true,
+  canViewAnalysis: true,
+  canViewDataStatus: true,
+  canViewScreener: true,
+  canViewFormulas: true,
+  canEditSystemData: true,
+  canReceiveStrategyAlerts: true,
+};
+
+const ALL_FALSE_PERMISSIONS = {
+  canViewBudget: false,
+  canViewDashboard: false,
+  canViewPortfolio: false,
+  canViewPortfolioOverview: false,
+  canViewPortfolioTransactions: false,
+  canViewPortfolioTaxes: false,
+  canViewPortfolioDiversification: false,
+  canViewPortfolioDividends: false,
+  canViewPortfolioGrowth: false,
+  canViewPortfolioMetrics: false,
+  canViewPortfolioIncome: false,
+  canUseBrokerApiSync: false,
+  canUseStockStrategy: false,
+  canUseEtfStrategy: false,
+  canViewStrategyBuilder: false,
+  canViewAnalysis: false,
+  canViewDataStatus: false,
+  canViewScreener: false,
+  canViewFormulas: false,
+  canEditSystemData: false,
+  canReceiveStrategyAlerts: false,
+};
 
 const DEFAULT_PERMISSIONS_BY_MODE = {
   fiscus_beta: {
-    canViewBudget: false,
-    canViewDashboard: false,
+    ...ALL_FALSE_PERMISSIONS,
     canViewPortfolio: true,
-    canUseStockStrategy: false,
-    canUseEtfStrategy: false,
-    canViewStrategyBuilder: false,
-    canViewAnalysis: false,
-    canViewScreener: false,
-    canViewFormulas: false,
-    canEditSystemData: false,
-    canReceiveStrategyAlerts: false,
+    canViewPortfolioOverview: true,
+    canViewPortfolioTransactions: true,
+    canViewPortfolioTaxes: true,
+    canUseBrokerApiSync: true,
   },
   budget_only: {
+    ...ALL_FALSE_PERMISSIONS,
     canViewBudget: true,
-    canViewDashboard: false,
-    canViewPortfolio: false,
-    canUseStockStrategy: false,
-    canUseEtfStrategy: false,
-    canViewStrategyBuilder: false,
-    canViewAnalysis: false,
-    canViewScreener: false,
-    canViewFormulas: false,
-    canEditSystemData: false,
-    canReceiveStrategyAlerts: false,
   },
   portfolio_only: {
+    ...ALL_FALSE_PERMISSIONS,
     canViewBudget: true,
-    canViewDashboard: false,
     canViewPortfolio: true,
-    canUseStockStrategy: false,
-    canUseEtfStrategy: false,
-    canViewStrategyBuilder: false,
-    canViewAnalysis: false,
-    canViewScreener: false,
-    canViewFormulas: false,
-    canEditSystemData: false,
-    canReceiveStrategyAlerts: false,
+    canViewPortfolioOverview: true,
+    canViewPortfolioTransactions: true,
+    canViewPortfolioTaxes: true,
+    canViewPortfolioDiversification: true,
+    canViewPortfolioDividends: true,
+    canViewPortfolioGrowth: true,
+    canUseBrokerApiSync: true,
   },
   arne_advies: {
-    canViewBudget: true,
-    canViewDashboard: true,
-    canViewPortfolio: true,
-    canUseStockStrategy: true,
-    canUseEtfStrategy: true,
-    canViewStrategyBuilder: true,
-    canViewAnalysis: true,
+    ...ALL_TRUE_PERMISSIONS,
     canViewScreener: false,
     canViewFormulas: false,
     canEditSystemData: false,
-    canReceiveStrategyAlerts: true,
   },
   full_access: {
-    canViewBudget: true,
-    canViewDashboard: true,
-    canViewPortfolio: true,
-    canUseStockStrategy: true,
-    canUseEtfStrategy: true,
-    canViewStrategyBuilder: true,
-    canViewAnalysis: true,
-    canViewScreener: true,
-    canViewFormulas: true,
-    canEditSystemData: true,
-    canReceiveStrategyAlerts: true,
+    ...ALL_TRUE_PERMISSIONS,
   },
 };
 
@@ -184,6 +201,46 @@ const requireAdmin = (req, res, next) => {
   next();
 };
 
+/**
+ * Waterdichte rol-privilege controle op de backend (zoals bij GeoDynamics / abonnement-downgrades):
+ * Controleert live de rechten van de huidige rol van de gebruiker in de database.
+ * Admins hebben altijd volledige toegang.
+ */
+const requirePermission = (permissionKey) => async (req, res, next) => {
+  if (isAdminUser(req)) return next();
+  try {
+    const uid = getEffectiveUserId(req);
+    if (!uid) {
+      return res.status(401).json({ message: 'Niet geautoriseerd.' });
+    }
+    const result = await new sql.Request()
+      .input('id', sql.Int, uid)
+      .query(`
+        SELECT u.role, u.strategy_mode, u.permissions, r.permissions_json AS role_permissions_json
+        FROM PF_Users u
+        LEFT JOIN PF_Roles r ON r.role_key = u.role
+        WHERE u.id = @id
+      `);
+    const row = result.recordset?.[0];
+    if (!row) {
+      return res.status(403).json({ message: 'Gebruiker niet gevonden.' });
+    }
+    const rawPerms = row.role_permissions_json || row.permissions || null;
+    const effectivePerms = buildUserPermissions(row.role, row.strategy_mode, rawPerms, uid);
+    if (effectivePerms[permissionKey]) {
+      req.userPermissions = effectivePerms;
+      return next();
+    }
+    return res.status(403).json({
+      message: 'Je huidige rol of abonnement heeft geen toegang tot deze functie.',
+      missingPermission: permissionKey,
+    });
+  } catch (err) {
+    console.error('Fout bij controleren rol-privilege:', err.message);
+    return res.status(500).json({ message: 'Fout bij controleren toegangsrechten.' });
+  }
+};
+
 const blockDemoWrites = (req, res, next) => {
   if (req.user?.role === 'demo' && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
     return res.status(403).json({ message: 'Demo-account kan geen gegevens wijzigen.' });
@@ -192,10 +249,13 @@ const blockDemoWrites = (req, res, next) => {
 };
 
 verifyToken.requireAdmin = requireAdmin;
+verifyToken.requirePermission = requirePermission;
 verifyToken.isAdminUser = isAdminUser;
 verifyToken.getEffectiveUserId = getEffectiveUserId;
 verifyToken.buildUserPermissions = buildUserPermissions;
 verifyToken.DEFAULT_PERMISSIONS_BY_MODE = DEFAULT_PERMISSIONS_BY_MODE;
+verifyToken.ALL_TRUE_PERMISSIONS = ALL_TRUE_PERMISSIONS;
+verifyToken.ALL_FALSE_PERMISSIONS = ALL_FALSE_PERMISSIONS;
 verifyToken.blockDemoWrites = blockDemoWrites;
 
 module.exports = verifyToken;

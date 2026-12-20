@@ -7,62 +7,154 @@ import AddStockForm from "./AddStockForm";
 import StocksManagementTable from "./StocksManagementTable";
 
 const PERMISSION_ITEMS = [
+    // --- Hoofdmodules ---
     {
         key: "canViewPortfolio",
-        label: "Mijn Portfolio & Belasting Calculator",
-        desc: "Toegang tot eigen portfolio (Common, Diversification, Dividends, Growth, Transactions, Taxes).",
+        group: "Hoofdmodules",
+        label: "Module: Portfolio",
+        desc: "Toegang tot het Portfolio-gedeelte van de applicatie.",
         icon: "ph-briefcase"
     },
     {
-        key: "canViewStrategyBuilder",
-        label: "Hoofdtab: Strategie Builder",
-        desc: "Toegang tot de Strategie Builder pagina (actieve strategieën kiezen, ontwerpen en backtesten).",
-        icon: "ph-sliders-horizontal"
-    },
-    {
-        key: "canViewAnalysis",
-        label: "Hoofdtab: Aandelen Analyse & Ontdekken",
-        desc: "Toegang tot de Analyse pagina met koersgrafieken, MACD en aandelencatalogus.",
-        icon: "ph-chart-line-up"
+        key: "canViewBudget",
+        group: "Hoofdmodules",
+        label: "Module: Budget & Cashflow (incl. zicht-/spaarrekeningen)",
+        desc: "Toegang tot Budget, vaste kosten, spaar-/zichtrekeningen en totaal cash-overzicht in de header.",
+        icon: "ph-wallet"
     },
     {
         key: "canViewDashboard",
-        label: "Hoofdtab: Watchlist & Markt Dashboard",
+        group: "Hoofdmodules",
+        label: "Module: Watchlist & Markt Dashboard",
         desc: "Toegang tot het algemene dashboard met watchlist en laatste marktsignalen.",
         icon: "ph-squares-four"
     },
     {
+        key: "canViewAnalysis",
+        group: "Hoofdmodules",
+        label: "Module: Aandelen Analyse & Ontdekken",
+        desc: "Toegang tot de Analyse pagina met koersgrafieken, MACD en aandelencatalogus.",
+        icon: "ph-chart-line-up"
+    },
+    {
+        key: "canViewStrategyBuilder",
+        group: "Hoofdmodules",
+        label: "Module: Strategie Builder & Backtest",
+        desc: "Toegang tot de Strategie Builder pagina (actieve strategieën kiezen, ontwerpen en backtesten).",
+        icon: "ph-sliders-horizontal"
+    },
+
+    // --- Portfolio Deeltabs & Koppelingen ---
+    {
+        key: "canViewPortfolioOverview",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Overzicht",
+        desc: "Toont het hoofdoverzicht met huidige posities, waarde en vrije broker-cash.",
+        icon: "ph-chart-pie"
+    },
+    {
+        key: "canViewPortfolioTransactions",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Transacties & Grootboek",
+        desc: "Toont het transactie-grootboek en CSV/Excel-imports.",
+        icon: "ph-list-dashes"
+    },
+    {
+        key: "canViewPortfolioTaxes",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Fiscus & TOB",
+        desc: "Toont het Belgisch fiscaal dashboard (TOB, dividenden en FIFO meerwaardebelasting 2026).",
+        icon: "ph-receipt"
+    },
+    {
+        key: "canUseBrokerApiSync",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Broker API Koppelingen (eToro API & DEGIRO Sync)",
+        desc: "Laat de gebruiker zijn eigen broker-API koppelen voor automatische synchronisatie.",
+        icon: "ph-plug"
+    },
+    {
+        key: "canViewPortfolioDiversification",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Spreiding (Diversification)",
+        desc: "Toont spreiding per sector, regio en assettype.",
+        icon: "ph-chart-polar"
+    },
+    {
+        key: "canViewPortfolioDividends",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Dividenden",
+        desc: "Toont het uitgebreide dividenden-overzicht en maandelijkse kalender.",
+        icon: "ph-money"
+    },
+    {
+        key: "canViewPortfolioGrowth",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Groei (XIRR & Benchmark)",
+        desc: "Toont historische rendementsgrafieken en benchmarkvergelijking.",
+        icon: "ph-trend-up"
+    },
+    {
+        key: "canViewPortfolioMetrics",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Metrics",
+        desc: "Toont geavanceerde portefeuille-statistieken.",
+        icon: "ph-sliders"
+    },
+    {
+        key: "canViewPortfolioIncome",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio Tab: Income",
+        desc: "Toont passief inkomen projecties.",
+        icon: "ph-coins"
+    },
+    {
         key: "canUseStockStrategy",
-        label: "Portfolio Tab: Strategie Assistent (Losse Aandelen & Crypto)",
-        desc: "Toont de Strategie Assistent deeltab in Portfolio met persoonlijke koop/verkoopkansen en Koopkans-Radar.",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio: Strategie Assistent (Aandelen/Crypto) & Doelen",
+        desc: "Toont de Strategie Assistent deeltab, koop/verkoopkansen en doelen/portefeuille-views.",
         icon: "ph-sparkle"
     },
     {
         key: "canUseEtfStrategy",
-        label: "Portfolio Tab: Strategie Assistent (ETF DCA Module)",
+        group: "Portfolio Tabbladen & Koppelingen",
+        label: "Portfolio: Strategie Assistent (ETF DCA Module)",
         desc: "Toegang tot het maandelijkse ETF aankoopschema en MACD dip-buy signalen.",
-        icon: "ph-trend-up"
+        icon: "ph-chart-line"
+    },
+
+    // --- Meldingen & Beheer ---
+    {
+        key: "canViewDataStatus",
+        group: "Meldingen & Systeem",
+        label: "Header: Status-indicator (Actueel / Sync)",
+        desc: "Toont de data-status badge in de bovenbalk.",
+        icon: "ph-pulse"
     },
     {
         key: "canReceiveStrategyAlerts",
-        label: "Automatische Strategie Meldingen (Belletje rechtsboven)",
-        desc: "Toont het notificatie-belletje rechtsboven wanneer er een koop- of verkoopsignaal klaarstaat.",
+        group: "Meldingen & Systeem",
+        label: "Header: Automatische Strategie Meldingen (Belletje)",
+        desc: "Toont het notificatie-belletje rechtsboven voor koop- of verkoopsignalen.",
         icon: "ph-bell-ringing"
     },
     {
         key: "canViewScreener",
+        group: "Meldingen & Systeem",
         label: "Beheertool: Aandelen Screener",
         desc: "Toegang tot de geavanceerde aandelen screener.",
         icon: "ph-funnel"
     },
     {
         key: "canViewFormulas",
+        group: "Meldingen & Systeem",
         label: "Geheime DCF-Formules & Intrinsieke Waarde Berekening",
-        desc: "LET OP: Laat dit UIT voor normale rollen zodat je intrinsieke waarde-formules niet gekopieerd kunnen worden.",
+        desc: "LET OP: Laat dit UIT voor normale rollen zodat intrinsieke waarde-formules beschermd blijven.",
         icon: "ph-lock-key"
     },
     {
         key: "canEditSystemData",
+        group: "Meldingen & Systeem",
         label: "Systeemdata & SEC Berekeningen Beheren",
         desc: "Toegang tot SEC data-import, ruwe berekeningstabellen en systeeminstellingen.",
         icon: "ph-database"
@@ -168,7 +260,10 @@ function Settings() {
     // Gebruikers & Rollen states
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState(DEFAULT_FALLBACK_ROLES);
-    const [selectedRoleForEdit, setSelectedRoleForEdit] = useState("starter");
+    const [selectedRoleForEdit, setSelectedRoleForEdit] = useState("fiscus_beta");
+    const [roleDetailTab, setRoleDetailTab] = useState("privileges"); // 'eigenschappen' | 'privileges' | 'gebruikers'
+    const [privilegeSearch, setPrivilegeSearch] = useState("");
+    const [assignUserIdToRole, setAssignUserIdToRole] = useState("");
     const [roleEditName, setRoleEditName] = useState("");
     const [roleEditDesc, setRoleEditDesc] = useState("");
     const [roleEditPerms, setRoleEditPerms] = useState(DEFAULT_FALLBACK_ROLES[0].permissions);
@@ -1102,15 +1197,15 @@ function Settings() {
                                 </div>
                             </div>
 
-                            {/* Rechterkolom (2/3): Rechten en toegang voor de geselecteerde rol */}
+                            {/* Rechterkolom (2/3): GeoDynamics-stijl Rolbeheer (Eigenschappen / Privileges / Gebruikers) */}
                             <div className="lg:col-span-2 bg-white p-5 rounded-2xl shadow-2xs border border-gray-200/90">
                                 {activeRoleObj && (
-                                    <form onSubmit={handleSaveRolePermissions} className="space-y-5">
+                                    <form onSubmit={handleSaveRolePermissions} className="space-y-4">
                                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
                                             <div>
-                                                <div className="flex items-center gap-2">
+                                                <div className="flex items-center gap-2 flex-wrap">
                                                     <h3 className="text-lg font-black text-gray-900">
-                                                        Rechten voor rol: {activeRoleObj.role_name}
+                                                        {activeRoleObj.role_name}
                                                     </h3>
                                                     {activeRoleObj.is_system && (
                                                         <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
@@ -1119,7 +1214,7 @@ function Settings() {
                                                     )}
                                                 </div>
                                                 <p className="text-xs text-gray-500 mt-0.5">
-                                                    Wanneer je deze rechten opslaat, gelden ze direct voor <strong>alle gebruikers</strong> met de rol <strong>{activeRoleObj.role_name}</strong>.
+                                                    Wijzigingen gelden direct voor alle gebruikers met deze rol (inclusief bij abonnement-downgrade).
                                                 </p>
                                             </div>
 
@@ -1131,7 +1226,7 @@ function Settings() {
                                                         className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-extrabold flex items-center gap-1.5"
                                                     >
                                                         <i className="ph-bold ph-eye"></i>
-                                                        <span>Bekijk app als deze rol</span>
+                                                        <span>Bekijk als deze rol</span>
                                                     </button>
                                                 )}
                                                 {!activeRoleObj.is_system && (
@@ -1141,91 +1236,252 @@ function Settings() {
                                                         className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-extrabold flex items-center gap-1"
                                                     >
                                                         <i className="ph-bold ph-trash"></i>
-                                                        <span>Verwijder rol</span>
+                                                        <span>Verwijder</span>
                                                     </button>
                                                 )}
                                             </div>
                                         </div>
 
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Naam van de rol</label>
-                                                <input
-                                                    type="text"
-                                                    disabled={activeRoleObj.role_key === "admin"}
-                                                    value={roleEditName}
-                                                    onChange={(e) => setRoleEditName(e.target.value)}
-                                                    className="w-full px-3 py-2 text-xs sm:text-sm font-bold border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Korte beschrijving</label>
-                                                <input
-                                                    type="text"
-                                                    disabled={activeRoleObj.role_key === "admin"}
-                                                    value={roleEditDesc}
-                                                    onChange={(e) => setRoleEditDesc(e.target.value)}
-                                                    className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
-                                                />
-                                            </div>
+                                        {/* GeoDynamics-stijl sub-tabs: Eigenschappen | Privileges | Gebruikers */}
+                                        <div className="flex items-center gap-1 border-b border-gray-200 pb-2 overflow-x-auto">
+                                            {[
+                                                { id: "eigenschappen", label: "Eigenschappen", icon: "ph-sliders-horizontal" },
+                                                { id: "privileges", label: "Privileges", icon: "ph-check-square-offset" },
+                                                { id: "gebruikers", label: `Gebruikers (${users.filter(u => u.role === activeRoleObj.role_key).length})`, icon: "ph-users" }
+                                            ].map(sub => (
+                                                <button
+                                                    key={sub.id}
+                                                    type="button"
+                                                    onClick={() => setRoleDetailTab(sub.id)}
+                                                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-all ${
+                                                        roleDetailTab === sub.id
+                                                            ? "bg-blue-600 text-white shadow-2xs"
+                                                            : "text-gray-600 hover:bg-gray-100"
+                                                    }`}
+                                                >
+                                                    <i className={`ph-bold ${sub.icon}`}></i>
+                                                    <span>{sub.label}</span>
+                                                </button>
+                                            ))}
                                         </div>
 
-                                        <div>
-                                            <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-2">
-                                                Toegang &amp; Zichtbare Onderdelen per Rol
-                                            </label>
-                                            <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
-                                                {PERMISSION_ITEMS.map((item) => {
-                                                    const checked = activeRoleObj.role_key === "admin" ? true : !!roleEditPerms[item.key];
-                                                    const isSensitive = item.key === "canViewFormulas" || item.key === "canEditSystemData";
+                                        {/* SUB-TAB 1: EIGENSCHAPPEN */}
+                                        {roleDetailTab === "eigenschappen" && (
+                                            <div className="space-y-4 pt-1">
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Naam van de rol</label>
+                                                    <input
+                                                        type="text"
+                                                        disabled={activeRoleObj.role_key === "admin"}
+                                                        value={roleEditName}
+                                                        onChange={(e) => setRoleEditName(e.target.value)}
+                                                        className="w-full px-3 py-2 text-xs sm:text-sm font-bold border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Beschrijving</label>
+                                                    <textarea
+                                                        rows={3}
+                                                        disabled={activeRoleObj.role_key === "admin"}
+                                                        value={roleEditDesc}
+                                                        onChange={(e) => setRoleEditDesc(e.target.value)}
+                                                        className="w-full px-3 py-2 text-xs sm:text-sm border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
+                                                    />
+                                                </div>
+                                                <div className="text-xs text-gray-500 bg-gray-50 p-3 rounded-xl border border-gray-200">
+                                                    <strong>Systeem-sleutel:</strong> <code className="font-mono text-gray-800">{activeRoleObj.role_key}</code>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* SUB-TAB 2: PRIVILEGES (MET ZOEKVELD & CATEGORIEËN) */}
+                                        {roleDetailTab === "privileges" && (
+                                            <div className="space-y-4">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                    <div className="relative flex-1">
+                                                        <i className="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm"></i>
+                                                        <input
+                                                            type="text"
+                                                            value={privilegeSearch}
+                                                            onChange={(e) => setPrivilegeSearch(e.target.value)}
+                                                            placeholder="Zoek privilege (bv. Fiscus, API, Budget, Groei)..."
+                                                            className="w-full pl-9 pr-3 py-2 text-xs border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                                                        />
+                                                    </div>
+                                                    {activeRoleObj.role_key !== "admin" && (
+                                                        <div className="flex items-center gap-2 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const allOn = {};
+                                                                    PERMISSION_ITEMS.forEach(i => { allOn[i.key] = true; });
+                                                                    setRoleEditPerms(allOn);
+                                                                }}
+                                                                className="px-2.5 py-1.5 text-[11px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg"
+                                                            >
+                                                                Alles aan
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const allOff = {};
+                                                                    PERMISSION_ITEMS.forEach(i => { allOff[i.key] = false; });
+                                                                    setRoleEditPerms(allOff);
+                                                                }}
+                                                                className="px-2.5 py-1.5 text-[11px] font-bold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg"
+                                                            >
+                                                                Alles uit
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {["Hoofdmodules", "Portfolio Tabbladen & Koppelingen", "Meldingen & Systeem"].map(groupName => {
+                                                    const groupItems = PERMISSION_ITEMS.filter(item =>
+                                                        item.group === groupName &&
+                                                        (!privilegeSearch.trim() ||
+                                                            item.label.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
+                                                            item.desc.toLowerCase().includes(privilegeSearch.toLowerCase()))
+                                                    );
+                                                    if (groupItems.length === 0) return null;
                                                     return (
-                                                        <label
-                                                            key={item.key}
-                                                            className={`flex items-center justify-between p-3.5 cursor-pointer transition-colors ${
-                                                                checked ? (isSensitive ? "bg-amber-50/50" : "bg-white") : "bg-gray-50/60"
-                                                            } hover:bg-slate-50`}
-                                                        >
-                                                            <div className="flex items-start gap-3 pr-4">
-                                                                <i className={`ph-fill ${item.icon} text-lg mt-0.5 ${checked ? "text-blue-600" : "text-gray-400"}`}></i>
-                                                                <div>
-                                                                    <div className="text-xs font-bold text-gray-900 flex items-center gap-1.5 flex-wrap">
-                                                                        <span>{item.label}</span>
-                                                                        {item.key === "canViewFormulas" && !checked && (
-                                                                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-bold">
-                                                                                🔒 Formules Beschermd
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    <div className="text-[11px] text-gray-500 leading-snug">{item.desc}</div>
-                                                                </div>
+                                                        <div key={groupName} className="space-y-1.5">
+                                                            <div className="text-[11px] font-black uppercase tracking-wider text-gray-400 px-1">
+                                                                {groupName}
                                                             </div>
-                                                            <input
-                                                                type="checkbox"
-                                                                disabled={activeRoleObj.role_key === "admin"}
-                                                                checked={checked}
-                                                                onChange={() =>
-                                                                    setRoleEditPerms(prev => ({
-                                                                        ...prev,
-                                                                        [item.key]: !prev[item.key]
-                                                                    }))
-                                                                }
-                                                                className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500 shrink-0"
-                                                            />
-                                                        </label>
+                                                            <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
+                                                                {groupItems.map((item) => {
+                                                                    const checked = activeRoleObj.role_key === "admin" ? true : !!roleEditPerms[item.key];
+                                                                    const isSensitive = item.key === "canViewFormulas" || item.key === "canEditSystemData";
+                                                                    return (
+                                                                        <label
+                                                                            key={item.key}
+                                                                            className={`flex items-center justify-between p-3 cursor-pointer transition-colors ${
+                                                                                checked ? (isSensitive ? "bg-amber-50/50" : "bg-white") : "bg-gray-50/60"
+                                                                            } hover:bg-slate-50`}
+                                                                        >
+                                                                            <div className="flex items-start gap-3 pr-4">
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    disabled={activeRoleObj.role_key === "admin"}
+                                                                                    checked={checked}
+                                                                                    onChange={() =>
+                                                                                        setRoleEditPerms(prev => ({
+                                                                                            ...prev,
+                                                                                            [item.key]: !prev[item.key]
+                                                                                        }))
+                                                                                    }
+                                                                                    className="w-4 h-4 mt-0.5 text-blue-600 rounded border-gray-300 focus:ring-blue-500 shrink-0"
+                                                                                />
+                                                                                <div>
+                                                                                    <div className="text-xs font-bold text-gray-900 flex items-center gap-1.5 flex-wrap">
+                                                                                        <i className={`ph-fill ${item.icon} text-sm ${checked ? "text-blue-600" : "text-gray-400"}`}></i>
+                                                                                        <span>{item.label}</span>
+                                                                                        {item.key === "canViewFormulas" && !checked && (
+                                                                                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold">
+                                                                                                🔒 Beschermd
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    <div className="text-[11px] text-gray-500 leading-snug">{item.desc}</div>
+                                                                                </div>
+                                                                            </div>
+                                                                        </label>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
                                                     );
                                                 })}
                                             </div>
-                                        </div>
+                                        )}
 
-                                        {activeRoleObj.role_key !== "admin" && (
-                                            <div className="flex items-center justify-end gap-3 pt-2">
+                                        {/* SUB-TAB 3: GEBRUIKERS MET DEZE ROL */}
+                                        {roleDetailTab === "gebruikers" && (
+                                            <div className="space-y-4 pt-1">
+                                                {activeRoleObj.role_key !== "admin" && (
+                                                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-3 bg-gray-50 rounded-xl border border-gray-200">
+                                                        <select
+                                                            value={assignUserIdToRole}
+                                                            onChange={(e) => setAssignUserIdToRole(e.target.value)}
+                                                            className="flex-1 px-3 py-2 text-xs bg-white border border-gray-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+                                                        >
+                                                            <option value="">Kies een gebruiker om toe te wijzen aan deze rol...</option>
+                                                            {users
+                                                                .filter(u => u.id !== 1 && u.role !== activeRoleObj.role_key)
+                                                                .map(u => (
+                                                                    <option key={u.id} value={u.id}>
+                                                                        {u.username} ({u.email || "geen e-mail"}) — nu: {u.role_name || u.role}
+                                                                    </option>
+                                                                ))}
+                                                        </select>
+                                                        <button
+                                                            type="button"
+                                                            disabled={!assignUserIdToRole}
+                                                            onClick={async () => {
+                                                                if (!assignUserIdToRole) return;
+                                                                try {
+                                                                    await http.put(`/auth/users/${assignUserIdToRole}/role`, { role: activeRoleObj.role_key });
+                                                                    toast.success("Gebruiker toegewezen aan deze rol!");
+                                                                    setAssignUserIdToRole("");
+                                                                    fetchUsersAndRoles();
+                                                                } catch (err) {
+                                                                    toast.error(err.response?.data?.message || "Kon rol niet wijzigen.");
+                                                                }
+                                                            }}
+                                                            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl disabled:opacity-40 shrink-0"
+                                                        >
+                                                            + Toevoegen aan rol
+                                                        </button>
+                                                    </div>
+                                                )}
+
+                                                <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
+                                                    {users.filter(u => u.role === activeRoleObj.role_key).length === 0 ? (
+                                                        <div className="p-6 text-center text-xs text-gray-500">
+                                                            Nog geen gebruikers met deze rol.
+                                                        </div>
+                                                    ) : (
+                                                        users
+                                                            .filter(u => u.role === activeRoleObj.role_key)
+                                                            .map(u => (
+                                                                <div key={u.id} className="p-3.5 flex items-center justify-between gap-3 bg-white hover:bg-gray-50/70">
+                                                                    <div className="min-w-0">
+                                                                        <div className="text-xs sm:text-sm font-bold text-gray-900 truncate flex items-center gap-2">
+                                                                            <span>{u.username}</span>
+                                                                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${u.is_active ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
+                                                                                {u.is_active ? "Actief" : "Geblokkeerd"}
+                                                                            </span>
+                                                                        </div>
+                                                                        <div className="text-[11px] text-gray-500 truncate">
+                                                                            {u.email || "Geen e-mail"} • {u.tx_count || 0} transacties
+                                                                        </div>
+                                                                    </div>
+                                                                    {u.id !== 1 && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => openUserEditModal(u)}
+                                                                            className="px-3 py-1.5 text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg shrink-0"
+                                                                        >
+                                                                            Beheren
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            ))
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {activeRoleObj.role_key !== "admin" && roleDetailTab !== "gebruikers" && (
+                                            <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-100">
                                                 <button
                                                     type="submit"
                                                     disabled={savingRole}
                                                     className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
                                                 >
                                                     <i className="ph-bold ph-floppy-disk"></i>
-                                                    <span>{savingRole ? "Opslaan..." : `Rechten voor "${roleEditName}" Opslaan`}</span>
+                                                    <span>{savingRole ? "Opslaan..." : `Wijzigingen voor "${roleEditName}" Opslaan`}</span>
                                                 </button>
                                             </div>
                                         )}

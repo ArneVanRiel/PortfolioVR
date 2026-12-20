@@ -39,7 +39,21 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
 
   const fileInputRef = useRef(null);
   const uid = localStorage.getItem('userID') || 1;
-  const isAdmin = (Number(uid) === 1 || localStorage.getItem('role') === 'admin') && !localStorage.getItem('admin_preview_role');
+  const isRealAdmin = Number(uid) === 1 || localStorage.getItem('role') === 'admin';
+  const isPreviewMode = isRealAdmin && Boolean(localStorage.getItem('admin_preview_role'));
+  const isAdmin = isRealAdmin && !isPreviewMode;
+  const canUseBrokerApi = (() => {
+    if (isAdmin) return true;
+    try {
+      const rawPerms = isPreviewMode
+        ? localStorage.getItem('admin_preview_permissions')
+        : localStorage.getItem('user_permissions');
+      const parsed = rawPerms ? JSON.parse(rawPerms) : {};
+      return Boolean(parsed.canUseBrokerApiSync);
+    } catch {
+      return false;
+    }
+  })();
 
   // Datum & tijd helpers voor versheid
   const formatTimeAgo = (dateStr) => {
@@ -72,9 +86,9 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
     return new Date(dateStr).toLocaleDateString('nl-BE', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  // Haal opgeslagen instellingen op (alleen voor Admin; gewone gebruikers gebruiken CSV/Excel upload)
+  // Haal opgeslagen instellingen op (wanneer rol het privilege canUseBrokerApiSync heeft)
   const fetchSettings = async () => {
-    if (!isAdmin) return;
+    if (!canUseBrokerApi) return;
     try {
       const res = await http.get(`/brokers/credentials?userId=${uid}`);
       const map = {};
@@ -1491,8 +1505,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* 3. API KOPPELING (Admin-only in MVP; gewone gebruikers gebruiken CSV/Excel upload) */}
-              {isAdmin && (
+              {/* 3. API KOPPELING (beschikbaar via rol-privilege canUseBrokerApiSync) */}
+              {canUseBrokerApi && (
               <div className="p-6 bg-white rounded-3xl border border-gray-200 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1604,8 +1618,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* Directe DeGiro Cash Saldo Aanpassing & Live API (Admin-only in MVP) */}
-              {isAdmin && (
+              {/* Directe DeGiro Cash Saldo Aanpassing & Live API (beschikbaar via rol-privilege canUseBrokerApiSync) */}
+              {canUseBrokerApi && (
               <>
               <div className="p-5 bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-50 rounded-3xl border border-blue-200 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">

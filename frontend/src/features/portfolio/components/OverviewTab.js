@@ -696,6 +696,21 @@ const OverviewTab = ({
     if (lastIdx >= 0) setTimelineSliderIdx(lastIdx);
   };
 
+  const jumpToExactDate = (targetDateStr) => {
+    if (!timeline.length || !setTimelineSliderIdx || !targetDateStr) return;
+    let bestIdx = timeline.length - 1;
+    for (let i = 0; i < timeline.length; i++) {
+      if (timeline[i].date >= targetDateStr) {
+        bestIdx = i;
+        break;
+      }
+      bestIdx = i;
+    }
+    setTimelineSliderIdx(bestIdx);
+  };
+
+  const hasBaseline2025Date = timeline.length > 0 && timeline[0].date <= '2025-12-31' && timeline[timeline.length - 1].date >= '2025-12-31';
+
   const groupLabelsMap = {
     holdings: 'Holdings',
     assettype: 'Assettype',
@@ -849,6 +864,33 @@ const OverviewTab = ({
               >
                 <span>{isViewingHistoricalDate ? '↺ Naar Live' : '✓ Live (Vandaag)'}</span>
               </button>
+
+              {timeline.length > 0 && (
+                <input
+                  type="date"
+                  value={activeTimeMachinePoint?.date || ''}
+                  min={timeline[0]?.date || ''}
+                  max={timeline[timeline.length - 1]?.date || ''}
+                  onChange={(e) => jumpToExactDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl text-xs font-bold text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none"
+                  title="Kies elke gewenste kalenderdag"
+                />
+              )}
+
+              {hasBaseline2025Date && (
+                <button
+                  type="button"
+                  onClick={() => jumpToExactDate('2025-12-31')}
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition-all border ${
+                    activeTimeMachinePoint?.date === '2025-12-31'
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                  }`}
+                  title="Spring direct naar het Belgische meerwaardebelasting fotomoment (31/12/2025)"
+                >
+                  📸 31/12/2025
+                </button>
+              )}
             </div>
 
             {/* Jaren Snelle Selectie */}

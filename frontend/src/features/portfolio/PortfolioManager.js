@@ -7,7 +7,6 @@ import TransactionsTab from './components/TransactionsTab';
 import GrowthTab from './components/GrowthTab';
 import StrategyAdvisorTab from './StrategyAdvisorTab';
 import TaxesTab from './TaxesTab';
-import DataStatusIndicator from '../../components/ui/DataStatusIndicator';
 
 import { useIncognito } from '../../hooks/useIncognito';
 import {
@@ -54,7 +53,7 @@ const PortfolioManager = () => {
       try {
         const p = localStorage.getItem('admin_preview_permissions');
         if (p) return JSON.parse(p);
-      } catch {}
+      } catch { }
       return { canUseStockStrategy: false, canUseEtfStrategy: false, canViewFormulas: false };
     }
     if (isRealAdmin) {
@@ -84,6 +83,7 @@ const PortfolioManager = () => {
   }, [isRealAdmin]);
 
   const canUseAdvisor = isAdmin || Boolean(userPermissions.canUseStockStrategy || userPermissions.canUseEtfStrategy);
+  const canViewBudget = isAdmin || Boolean(userPermissions.canViewBudget);
 
   const [rawHoldings, setRawHoldings] = useState([]);
   const [rawTransactions, setRawTransactions] = useState([]);
@@ -94,7 +94,7 @@ const PortfolioManager = () => {
   const [selectedStrategyPortfolio, setSelectedStrategyPortfolio] = useState('ALL'); // 'ALL' | 'ENTRY_<id>' | 'OTHER_ETF'
   const [strategyPortfoliosData, setStrategyPortfoliosData] = useState({ strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 });
   const [loading, setLoading] = useState(true);
-  
+
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [transactionToEdit, setTransactionToEdit] = useState(null);
@@ -150,7 +150,18 @@ const PortfolioManager = () => {
     } catch (e) {
       // ignore
     }
+    window.dispatchEvent(new CustomEvent('portfolioTabChanged', { detail: tab }));
   };
+
+  useEffect(() => {
+    const onSetPortfolioTab = (e) => {
+      if (e?.detail) {
+        setActiveTabState(e.detail);
+      }
+    };
+    window.addEventListener('setPortfolioTab', onSetPortfolioTab);
+    return () => window.removeEventListener('setPortfolioTab', onSetPortfolioTab);
+  }, []);
   const [displayCurrency, setDisplayCurrency] = useState(() => {
     try {
       return localStorage.getItem('preferred_currency') || 'EUR';
@@ -164,25 +175,25 @@ const PortfolioManager = () => {
 
   // --- Haal voorkeursvaluta op uit profiel ---
   useEffect(() => {
-      const fetchProfileCurrency = async () => {
-          const uid = localStorage.getItem('userID') || 1;
+    const fetchProfileCurrency = async () => {
+      const uid = localStorage.getItem('userID') || 1;
+      try {
+        const res = await http.get(`/auth/profile/${uid}`);
+        if (res.data && res.data.default_currency) {
+          setDisplayCurrency(res.data.default_currency);
           try {
-              const res = await http.get(`/auth/profile/${uid}`);
-              if (res.data && res.data.default_currency) {
-                  setDisplayCurrency(res.data.default_currency);
-                  try {
-                      localStorage.setItem('preferred_currency', res.data.default_currency);
-                  } catch (e) {
-                      // ignore
-                  }
-              }
-          } catch (err) {
-              console.error("Kon voorkeursvaluta niet laden", err);
-          } finally {
-              setIsCurrencyLoaded(true);
+            localStorage.setItem('preferred_currency', res.data.default_currency);
+          } catch (e) {
+            // ignore
           }
-      };
-      fetchProfileCurrency();
+        }
+      } catch (err) {
+        console.error("Kon voorkeursvaluta niet laden", err);
+      } finally {
+        setIsCurrencyLoaded(true);
+      }
+    };
+    fetchProfileCurrency();
   }, []);
 
   const [isRecalculating, setIsRecalculating] = useState(false);
@@ -240,7 +251,7 @@ const PortfolioManager = () => {
   const calculateDatesForPeriod = (period) => {
     let startDate = new Date();
     let endDate = new Date();
-    
+
     if (period === '1W') {
       startDate.setDate(startDate.getDate() - 7);
     } else if (period === '1M') {
@@ -285,17 +296,19 @@ const PortfolioManager = () => {
         http.get(`/portfolio/transactions?userId=${uid}&period=All`),
         http.get('/watchlist/asset-types'), // Gebruikt de bestaande route voor categorieën
         http.get('/balance/available/broker-cash').catch(() => ({ data: null })),
-        http.get('/balance/available/latest-balance').catch(() => ({ data: { totalAmount: 0, balances: {} } })),
+        canViewBudget
+          ? http.get('/balance/available/latest-balance').catch(() => ({ data: { totalAmount: 0, balances: {} } }))
+          : Promise.resolve({ data: { totalAmount: 0, balances: {} } }),
         http.get(`/portfolio/history-timeline?userId=${uid}${currencyParam}`).catch(() => ({ data: { timeline: [], availableBrokers: [], availableYears: [] } })),
         canUseAdvisor
           ? http.get(`/portfolio/strategy-portfolios?userId=${uid}`).catch(() => ({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } }))
           : Promise.resolve({ data: { strategyPortfolios: [], otherEtfs: null, totalPortfolioValueEur: 0 } })
       ]);
-      
+
       if (stratPortRes && stratPortRes.data) {
         setStrategyPortfoliosData(stratPortRes.data);
       }
-      
+
       if (brokerCashRes && brokerCashRes.data) {
         setBrokerCash(brokerCashRes.data);
       }
@@ -305,7 +318,7 @@ const PortfolioManager = () => {
       if (timelineRes && timelineRes.data) {
         setHistoryTimelineData(timelineRes.data);
       }
-      
+
       // Verwijder onzichtbare spaties uit de database strings met .trim() en valideer brokers
       setRawHoldings((holdingsRes.data || []).map(h => {
         const brokers = Array.isArray(h.brokers) ? h.brokers.map(b => ({
@@ -317,26 +330,26 @@ const PortfolioManager = () => {
         const primaryBroker = brokers.length > 0
           ? brokers.map(b => b.broker_name).join(' + ')
           : ((!h.primary_broker || String(h.primary_broker).trim().toLowerCase() === 'onbekend')
-              ? ((h.currency === 'EUR' || (h.ticker && (h.ticker.endsWith('.DE') || h.ticker.endsWith('.AS') || h.ticker.endsWith('.BR')))) ? 'Degiro' : 'Etoro')
-              : String(h.primary_broker).trim());
+            ? ((h.currency === 'EUR' || (h.ticker && (h.ticker.endsWith('.DE') || h.ticker.endsWith('.AS') || h.ticker.endsWith('.BR')))) ? 'Degiro' : 'Etoro')
+            : String(h.primary_broker).trim());
 
         const rawType = String(h.asset_type || '').toUpperCase().trim();
         const normAssetType = (rawType.includes('ETF') || rawType.includes('FUND')) ? 'ETF' : 'Stocks';
 
-        return { 
-          ...h, 
-          asset_type: normAssetType, 
+        return {
+          ...h,
+          asset_type: normAssetType,
           primary_broker: primaryBroker,
           broker_name: brokers.length === 1 ? brokers[0].broker_name : primaryBroker,
           brokers,
-          todayChange: 0 
+          todayChange: 0
         };
       }));
       setRawTransactions(transactionsRes.data.map(t => {
         const rawTransType = String(t.asset_type || '').toUpperCase().trim();
         const normTransAssetType = (rawTransType.includes('ETF') || rawTransType.includes('FUND')) ? 'ETF' : 'Stocks';
         return {
-          ...t, 
+          ...t,
           asset_type: normTransAssetType
         };
       }));
@@ -391,28 +404,28 @@ const PortfolioManager = () => {
   const fetchDynamicsData = async () => {
     // Wacht met fetchen als er Custom is gekozen maar de datums nog niet volledig of geldig zijn
     if (dynPeriod === 'Custom') {
-        if (!dynStart || !dynEnd) return;
-        if (new Date(dynStart) > new Date(dynEnd)) return;
+      if (!dynStart || !dynEnd) return;
+      if (new Date(dynStart) > new Date(dynEnd)) return;
     }
     setDynamicsLoading(true);
     try {
-        const params = new URLSearchParams({
-            userId: uid,
-            period: dynPeriod,
-            currency: displayCurrency,
-            periodGrouping: dynamicsPeriod
-        });
-        if (dynPeriod === 'Custom' && dynStart && dynEnd) {
-            params.append('customStartDate', dynStart);
-            params.append('customEndDate', dynEnd);
-        }
-        const res = await http.get(`/portfolio/returns-dynamics?${params.toString()}`);
-        setDynamicsData(res.data);
+      const params = new URLSearchParams({
+        userId: uid,
+        period: dynPeriod,
+        currency: displayCurrency,
+        periodGrouping: dynamicsPeriod
+      });
+      if (dynPeriod === 'Custom' && dynStart && dynEnd) {
+        params.append('customStartDate', dynStart);
+        params.append('customEndDate', dynEnd);
+      }
+      const res = await http.get(`/portfolio/returns-dynamics?${params.toString()}`);
+      setDynamicsData(res.data);
     } catch (e) {
-        console.error("Error fetching dynamics data:", e);
-        setDynamicsData([]);
+      console.error("Error fetching dynamics data:", e);
+      setDynamicsData([]);
     } finally {
-        setDynamicsLoading(false);
+      setDynamicsLoading(false);
     }
   };
   // Reset paginatie als filters wijzigen
@@ -476,7 +489,7 @@ const PortfolioManager = () => {
     const isBg = isBackground === true; // Voorkom event object errors vanuit onClick
     setIsRecalculating(true);
     setRecalcProgress(0);
-    
+
     if (!isBg) {
       setLogMessages([]);
       setLogModalTitle('Voortgang Herberekenen Historie');
@@ -491,7 +504,7 @@ const PortfolioManager = () => {
 
       const response = await fetch(`${API_URL}/portfolio/recalculateAndStorePortfolioHistory`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${localStorage.getItem('token')}`
         },
@@ -553,61 +566,61 @@ const PortfolioManager = () => {
     setShowLogModal(true);
 
     try {
-        const response = await fetch(`${API_URL}/portfolio/checkAndRepairPriceData`, {
-            method: 'POST',
-            headers: { 
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${localStorage.getItem('token')}`
-            },
-            body: JSON.stringify({ userId: uid })
-        });
+      const response = await fetch(`${API_URL}/portfolio/checkAndRepairPriceData`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({ userId: uid })
+      });
 
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({ message: 'Onbekende serverfout.' }));
-            throw new Error(errorData.message || `Serverfout: ${response.status}`);
-        }
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ message: 'Onbekende serverfout.' }));
+        throw new Error(errorData.message || `Serverfout: ${response.status}`);
+      }
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        
-        let repairedDate = null;
-        let count = 0;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
 
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
+      let repairedDate = null;
+      let count = 0;
 
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                try {
-                    const data = JSON.parse(line);
-                    setLogMessages(prev => [...prev, { type: data.type || 'info', message: data.message }]);
-                    if (data.type === 'progress') {
-                        setRepairProgress(data.progress);
-                    }
-                    if (data.type === 'complete') {
-                        repairedDate = data.earliestRepairedDate;
-                        count = data.repairedCount;
-                    }
-                } catch (e) {
-                    console.error("Fout bij parsen van progress stream:", e, "Line:", line);
-                }
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const data = JSON.parse(line);
+            setLogMessages(prev => [...prev, { type: data.type || 'info', message: data.message }]);
+            if (data.type === 'progress') {
+              setRepairProgress(data.progress);
             }
+            if (data.type === 'complete') {
+              repairedDate = data.earliestRepairedDate;
+              count = data.repairedCount;
+            }
+          } catch (e) {
+            console.error("Fout bij parsen van progress stream:", e, "Line:", line);
+          }
         }
-        
-        if (count > 0 && repairedDate) {
-            setLogMessages(prev => [...prev, { type: 'info', message: `Automatische herberekening starten vanaf ${repairedDate}...` }]);
-            setTimeout(() => handleRecalculateHistory(true, repairedDate), 1500);
-        }
+      }
+
+      if (count > 0 && repairedDate) {
+        setLogMessages(prev => [...prev, { type: 'info', message: `Automatische herberekening starten vanaf ${repairedDate}...` }]);
+        setTimeout(() => handleRecalculateHistory(true, repairedDate), 1500);
+      }
     } catch (error) {
-        console.error("Fout bij controleren/repareren prijsdata:", error);
-        setLogMessages(prev => [...prev, { type: 'error', message: `Fout bij reparatie: ${error.message}` }]);
+      console.error("Fout bij controleren/repareren prijsdata:", error);
+      setLogMessages(prev => [...prev, { type: 'error', message: `Fout bij reparatie: ${error.message}` }]);
     } finally {
-        setIsRepairing(false);
+      setIsRepairing(false);
     }
   };
 
@@ -637,7 +650,7 @@ const PortfolioManager = () => {
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop(); 
+        buffer = lines.pop();
 
         for (const line of lines) {
           if (!line.trim()) continue;
@@ -645,7 +658,7 @@ const PortfolioManager = () => {
             const data = JSON.parse(line);
             if (data.type === 'progress') setRecalcProgress(data.progress);
             setLogMessages(prev => [...prev, { type: data.type || 'info', message: data.message }]);
-          } catch (e) {}
+          } catch (e) { }
         }
       }
       fetchHistoryData();
@@ -736,12 +749,12 @@ const PortfolioManager = () => {
       const brokersList = Array.isArray(h.brokers) && h.brokers.length > 0
         ? h.brokers
         : [{
-            broker_name: h.broker_name || h.primary_broker || 'Onbekend',
-            quantity: h.quantity || 0,
-            value: h.value || 0,
-            total_invested: h.total_invested || 0,
-            gainLoss: h.gainLoss || 0
-          }];
+          broker_name: h.broker_name || h.primary_broker || 'Onbekend',
+          quantity: h.quantity || 0,
+          value: h.value || 0,
+          total_invested: h.total_invested || 0,
+          gainLoss: h.gainLoss || 0
+        }];
 
       brokersList.forEach(b => {
         let bName = String(b.broker_name || '').trim();
@@ -854,37 +867,37 @@ const PortfolioManager = () => {
       weight: totalBrokerVal > 0 ? (Number(h.value || 0) / totalBrokerVal) * 100 : 0
     }));
   }, [baseHoldingsForDate, selectedTypes, selectedBrokerFilter, selectedStrategyPortfolio, strategyPortfoliosData]);
-  
+
   const filteredTransactions = useMemo(() => {
     let result = rawTransactions;
     if (selectedTypes.length > 0) {
-        result = result.filter(t => matchesAssetType(t.asset_type, selectedTypes));
+      result = result.filter(t => matchesAssetType(t.asset_type, selectedTypes));
     }
     if (selectedStrategyPortfolio !== 'ALL') {
-        result = result.filter(t => matchesStrategyPortfolio(t));
+      result = result.filter(t => matchesStrategyPortfolio(t));
     }
 
     if (chartPeriod !== 'All') {
-        let startDateStr = '';
-        let endDateStr = new Date().toISOString().split('T')[0];
+      let startDateStr = '';
+      let endDateStr = new Date().toISOString().split('T')[0];
 
-        if (chartPeriod === 'Custom') {
-            if (customStartDate && customEndDate && customStartDate.length === 10 && customEndDate.length === 10) {
-                startDateStr = customStartDate;
-                endDateStr = customEndDate;
-            } else {
-                return result; 
-            }
+      if (chartPeriod === 'Custom') {
+        if (customStartDate && customEndDate && customStartDate.length === 10 && customEndDate.length === 10) {
+          startDateStr = customStartDate;
+          endDateStr = customEndDate;
         } else {
-            const { start, end } = calculateDatesForPeriod(chartPeriod);
-            startDateStr = start;
-            endDateStr = end;
+          return result;
         }
+      } else {
+        const { start, end } = calculateDatesForPeriod(chartPeriod);
+        startDateStr = start;
+        endDateStr = end;
+      }
 
-        result = result.filter(t => {
-            const tDate = new Date(t.purchase_time).toISOString().split('T')[0];
-            return tDate >= startDateStr && tDate <= endDateStr;
-        });
+      result = result.filter(t => {
+        const tDate = new Date(t.purchase_time).toISOString().split('T')[0];
+        return tDate >= startDateStr && tDate <= endDateStr;
+      });
     }
 
     return result;
@@ -1016,8 +1029,8 @@ const PortfolioManager = () => {
     }
     if (transSearch) {
       const lower = transSearch.toLowerCase();
-      result = result.filter(t => 
-        t.ticker_symbol?.toLowerCase().includes(lower) || 
+      result = result.filter(t =>
+        t.ticker_symbol?.toLowerCase().includes(lower) ||
         t.transaction_type?.toLowerCase().includes(lower) ||
         t.stock_name?.toLowerCase().includes(lower) ||
         t.broker_name?.toLowerCase().includes(lower)
@@ -1129,11 +1142,11 @@ const PortfolioManager = () => {
     if (!history || history.length < 2) return { value: 0, percent: 0 };
     const latest = history[history.length - 1];
     const prev = history[history.length - 2];
-    
+
     const isEur = displayCurrency === 'EUR';
     const latestVal = isEur ? (latest.total_value_eur ?? latest.total_value) : (latest.total_value ?? 0);
     const prevVal = isEur ? (prev.total_value_eur ?? prev.total_value) : (prev.total_value ?? 0);
-    
+
     const diff = latestVal - prevVal;
     const pct = prevVal > 0 ? (diff / prevVal) * 100 : 0;
     return { value: diff, percent: pct };
@@ -1141,7 +1154,7 @@ const PortfolioManager = () => {
 
   const totalProfit = useMemo(() => {
     const isEur = displayCurrency === 'EUR';
-    const val = latestPortfolioData 
+    const val = latestPortfolioData
       ? (isEur ? (latestPortfolioData.total_value_eur ?? latestPortfolioData.total_value) : (latestPortfolioData.total_value ?? 0))
       : summary.totalValue;
     const inv = latestPortfolioData
@@ -1160,13 +1173,13 @@ const PortfolioManager = () => {
       totalAnn += (h.value || 0) * (yieldPct / 100);
       totalVal += h.value || 0;
     });
-    
+
     if (totalAnn === 0) {
       const isEur = displayCurrency === 'EUR';
       const cumDivs = isEur ? (latestPortfolioData?.cumulative_dividends_eur ?? latestPortfolioData?.cumulative_dividends ?? 0) : (latestPortfolioData?.cumulative_dividends ?? 0);
       totalAnn = cumDivs > 0 ? cumDivs : (totalVal * 0.021);
     }
-    
+
     const yieldPct = totalVal > 0 ? (totalAnn / totalVal) * 100 : 2.1;
     return { annual: totalAnn, yield: yieldPct };
   }, [rawHoldings, latestPortfolioData, displayCurrency]);
@@ -1176,10 +1189,10 @@ const PortfolioManager = () => {
     const totalTrans = filteredTransactions.length;
     const buys = filteredTransactions.filter(t => t.transaction_type === 'BUY').length;
     const sells = filteredTransactions.filter(t => t.transaction_type === 'SELL').length;
-    
+
     let startValue = history.length > 0 ? history[0].total_value : 0;
     let endValue = history.length > 0 ? history[history.length - 1].total_value : 0;
-    
+
     let netAssetInflow = 0;
     filteredTransactions.forEach(t => {
       let val = (t.quantity * t.price) + (t.fees || 0) + (t.taxes || 0);
@@ -1209,7 +1222,7 @@ const PortfolioManager = () => {
         netAssetInflow -= val;
       }
     });
-    
+
     // Periode winst: Eindwaarde - Startwaarde - Netto geïnvesteerd bedrag in deze periode
     const periodProfit = endValue - startValue - netAssetInflow;
 
@@ -1226,38 +1239,38 @@ const PortfolioManager = () => {
 
   // --- Helpers voor Custom Excel Imports ---
   const parseNumber = (val) => {
-      if (typeof val === 'number') return val;
-      if (!val) return 0;
-      const str = String(val).trim();
-      // Als het getal zowel een punt als een komma heeft (bijv 1.234,56 of 1,234.56)
-      if (str.includes('.') && str.includes(',')) {
-          if (str.lastIndexOf('.') < str.lastIndexOf(',')) {
-              return parseFloat(str.replace(/\./g, '').replace(',', '.')); // EU formaat
-          } else {
-              return parseFloat(str.replace(/,/g, '')); // US formaat
-          }
+    if (typeof val === 'number') return val;
+    if (!val) return 0;
+    const str = String(val).trim();
+    // Als het getal zowel een punt als een komma heeft (bijv 1.234,56 of 1,234.56)
+    if (str.includes('.') && str.includes(',')) {
+      if (str.lastIndexOf('.') < str.lastIndexOf(',')) {
+        return parseFloat(str.replace(/\./g, '').replace(',', '.')); // EU formaat
+      } else {
+        return parseFloat(str.replace(/,/g, '')); // US formaat
       }
-      // Alleen een komma aanwezig (EU formaat)
-      if (str.includes(',')) return parseFloat(str.replace(',', '.'));
-      // Alleen een punt of geen decimalen (US formaat)
-      return parseFloat(str);
+    }
+    // Alleen een komma aanwezig (EU formaat)
+    if (str.includes(',')) return parseFloat(str.replace(',', '.'));
+    // Alleen een punt of geen decimalen (US formaat)
+    return parseFloat(str);
   };
 
   const parseDeGiroDate = (dateStr, timeStr) => {
-      try {
-          const [day, month, year] = String(dateStr).split('-');
-          return `${year}-${month}-${day}T${timeStr}:00.000Z`;
-      } catch(e) { return new Date().toISOString(); }
+    try {
+      const [day, month, year] = String(dateStr).split('-');
+      return `${year}-${month}-${day}T${timeStr}:00.000Z`;
+    } catch (e) { return new Date().toISOString(); }
   };
 
   const parseEtoroDate = (dateTimeStr) => {
-      try {
-          // Formaat: 02/03/2026 14:43:52
-          const parts = String(dateTimeStr).split(' ');
-          const [day, month, year] = parts[0].split('/');
-          const time = parts[1] || '00:00:00';
-          return `${year}-${month}-${day}T${time}.000Z`;
-      } catch(e) { return new Date().toISOString(); }
+    try {
+      // Formaat: 02/03/2026 14:43:52
+      const parts = String(dateTimeStr).split(' ');
+      const [day, month, year] = parts[0].split('/');
+      const time = parts[1] || '00:00:00';
+      return `${year}-${month}-${day}T${time}.000Z`;
+    } catch (e) { return new Date().toISOString(); }
   };
 
   // --- Download Excel Template ---
@@ -1270,15 +1283,15 @@ const PortfolioManager = () => {
     ]);
     // Maak kolommen iets breder voor de leesbaarheid
     ws['!cols'] = [{ wch: 10 }, { wch: 10 }, { wch: 20 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 15 }];
-    
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Transactions");
     XLSX.writeFile(wb, "Portfolio_Import_Template.xlsx");
   };
 
   const triggerUpload = (type) => {
-      setUploadType(type);
-      fileInputRef.current.click();
+    setUploadType(type);
+    fileInputRef.current.click();
   };
 
   // --- Excel Bulk Import ---
@@ -1288,245 +1301,245 @@ const PortfolioManager = () => {
 
     const reader = new FileReader();
     reader.onload = async (evt) => {
-        try {
-            const XLSX = await import('xlsx');
-            const bstr = evt.target.result;
-            const wb = XLSX.read(bstr, { type: 'binary' });
-            const wsname = wb.SheetNames[0];
-            const ws = wb.Sheets[wsname];
-            const data = XLSX.utils.sheet_to_json(ws);
+      try {
+        const XLSX = await import('xlsx');
+        const bstr = evt.target.result;
+        const wb = XLSX.read(bstr, { type: 'binary' });
+        const wsname = wb.SheetNames[0];
+        const ws = wb.Sheets[wsname];
+        const data = XLSX.utils.sheet_to_json(ws);
 
-            let parsedTransactions = [];
+        let parsedTransactions = [];
 
-            // === PARSING LOGICA OP MAAT ===
-            if (uploadType === 'degiro') {
-                const grouped = {};
-                data.forEach(row => {
-                    // Zoek de Order Id kolom (soms met spaties achteraan)
-                    const orderIdRaw = Object.keys(row).find(k => k.trim().toLowerCase() === 'order id');
-                    const orderId = orderIdRaw ? row[orderIdRaw] : null;
-                    if (!orderId) return; // Sla momenteel losse dividenden over (alleen BUYS/SELLS verwerkt per request)
+        // === PARSING LOGICA OP MAAT ===
+        if (uploadType === 'degiro') {
+          const grouped = {};
+          data.forEach(row => {
+            // Zoek de Order Id kolom (soms met spaties achteraan)
+            const orderIdRaw = Object.keys(row).find(k => k.trim().toLowerCase() === 'order id');
+            const orderId = orderIdRaw ? row[orderIdRaw] : null;
+            if (!orderId) return; // Sla momenteel losse dividenden over (alleen BUYS/SELLS verwerkt per request)
 
-                    if (!grouped[orderId]) grouped[orderId] = { fees: 0, taxes: 0, main: null };
-                    
-                    const desc = String(row['Omschrijving'] || '').toLowerCase();
-                    const mutatieKolom = Object.keys(row).find(k => k.trim().toLowerCase() === 'mutatie');
-                    const mutatie = parseNumber(row[mutatieKolom]);
+            if (!grouped[orderId]) grouped[orderId] = { fees: 0, taxes: 0, main: null };
 
-                    if (desc.startsWith('koop') || desc.startsWith('verkoop')) {
-                        grouped[orderId].main = row;
-                        grouped[orderId].type = desc.startsWith('koop') ? 'BUY' : 'SELL';
-                        // Haal de Qty en Price uit de tekst "Koop 4 @ 147,54 EUR"
-                        const match = desc.match(/(koop|verkoop)\s+([\d,.]+)\s+@\s+([\d,.]+)/i);
-                        if (match) {
-                            grouped[orderId].qty = parseNumber(match[2]);
-                            grouped[orderId].price = parseNumber(match[3]);
-                        }
-                    } else if (desc.includes('belasting')) {
-                        grouped[orderId].taxes += Math.abs(mutatie);
-                    } else if (desc.includes('kosten')) {
-                        grouped[orderId].fees += Math.abs(mutatie);
-                    }
-                });
+            const desc = String(row['Omschrijving'] || '').toLowerCase();
+            const mutatieKolom = Object.keys(row).find(k => k.trim().toLowerCase() === 'mutatie');
+            const mutatie = parseNumber(row[mutatieKolom]);
 
-                parsedTransactions = Object.values(grouped).filter(g => g.main).map(g => {
-                    const row = g.main;
-                    return {
-                        ticker: row['Product'] || row['Product '],
-                        isin: String(row['ISIN'] || '').trim(),
-                        transaction_type: g.type,
-                        broker_id: 2, // DeGiro ID
-                        quantity: g.qty,
-                        price: g.price,
-                        purchase_time: parseDeGiroDate(row['Datum'], row['Tijd']),
-                        fees: g.fees,
-                        taxes: g.taxes,
-                        currency: row['FX'] || 'EUR',
-                        exchange_rate: 1,
-                        _brokerName: 'Degiro'
-                    };
-                });
-
-            } else if (uploadType === 'etoro') {
-                const sheetName = wb.SheetNames.find(n => n.toLowerCase().includes('accountactiviteit') || n.toLowerCase().includes('account activity'));
-                if (!sheetName) throw new Error("Kon tabblad 'Accountactiviteit' niet vinden in eToro Excel.");
-                const etoroData = XLSX.utils.sheet_to_json(wb.Sheets[sheetName]);
-                
-                const grouped = {};
-                etoroData.forEach(row => {
-                    const posId = row['Positie-ID'] || row['Position ID'];
-                    if(!posId) return;
-                    if(!grouped[posId]) grouped[posId] = { fees: 0, transactions: [] };
-                    
-                    const typeRaw = String(row['Type'] || '').toLowerCase();
-                    const details = String(row['Details'] || '');
-                    const amount = parseNumber(row['Bedrag'] || row['Amount']);
-                    const units = parseNumber(row['Eenheden'] || row['Units']);
-
-                    // Fallback voor dividenden (soms geen units vermeld in eToro)
-                    const actualQty = units > 0 ? units : 1;
-                    const actualPrice = units > 0 ? Math.abs(amount) / units : Math.abs(amount);
-
-                    if (typeRaw.includes('openen') || typeRaw.includes('open position')) {
-                        grouped[posId].transactions.push({
-                            type: 'BUY',
-                            ticker: details.split('/')[0].trim(),
-                            qty: actualQty,
-                            price: actualPrice,
-                            date: row['Datum'] || row['Date']
-                        });
-                    } else if (typeRaw.includes('winst/verlies') || typeRaw.includes('profit/loss') || typeRaw.includes('sluiten')) {
-                        grouped[posId].transactions.push({
-                            type: 'SELL',
-                            ticker: details.split('/')[0].trim(),
-                            qty: actualQty,
-                            price: actualPrice,
-                            date: row['Datum'] || row['Date']
-                        });
-                    } else if (typeRaw.includes('commissie') || typeRaw.includes('commission') || typeRaw.includes('rollover')) {
-                        grouped[posId].fees += Math.abs(amount);
-                    } else if (typeRaw.includes('dividend')) {
-                        grouped[posId].transactions.push({
-                            type: 'DIVIDEND',
-                            ticker: details.split('/')[0].trim(),
-                            qty: actualQty,
-                            price: actualPrice,
-                            date: row['Datum'] || row['Date']
-                        });
-                    }
-                });
-
-                parsedTransactions = [];
-                Object.values(grouped).forEach(g => {
-                    g.transactions.forEach((t, index) => {
-                        parsedTransactions.push({
-                            ticker: t.ticker,
-                            isin: null,
-                            transaction_type: t.type,
-                            broker_id: 1, // eToro ID
-                            quantity: t.qty,
-                            price: t.price,
-                            purchase_time: parseEtoroDate(t.date),
-                            fees: index === 0 ? g.fees : 0, // Kosten enkel aan het 1ste record van deze positie toewijzen
-                            taxes: 0,
-                            currency: 'USD',
-                            exchange_rate: 1,
-                            import_source: 'etoro_statement',
-                            _brokerName: 'Etoro'
-                        });
-                    });
-                });
-
-            } else {
-                // Standaard Template Parsing
-                parsedTransactions = data.map(row => {
-                    const rawBroker = row['Broker'] || row['Platform'] || 'Etoro';
-                    let broker_id = 1;
-                    if (String(rawBroker).toLowerCase().includes('degiro')) broker_id = 2;
-                    else if (String(rawBroker).toLowerCase().includes('saxo')) broker_id = 3;
-                    else if (String(rawBroker).toLowerCase().includes('bolero')) broker_id = 4;
-
-                    return {
-                        ticker: row['Ticker'] || row['Symbol'] || row['Aandeel'],
-                        isin: row['ISIN'],
-                        transaction_type: (row['Type'] || row['Action'] || row['Actie'])?.toUpperCase(),
-                        broker_id: broker_id,
-                        quantity: parseFloat(row['Quantity'] || row['Shares'] || row['Aantal']),
-                        price: parseFloat(row['Price'] || row['Cost Per Share'] || row['Prijs']),
-                        purchase_time: convertExcelDate(row['Date'] || row['Datum']),
-                        fees: parseFloat(row['Fees'] || row['Commissions'] || row['Kosten']) || 0,
-                        taxes: parseFloat(row['Taxes'] || row['Belasting'] || row['Belastingen']) || 0,
-                        currency: row['Currency'] || row['Valuta'] || 'USD',
-                        exchange_rate: parseFloat(row['Exchange Rate'] || row['FX Rate'] || row['Wisselkoers']) || 1,
-                        _brokerName: rawBroker
-                    };
-                });
+            if (desc.startsWith('koop') || desc.startsWith('verkoop')) {
+              grouped[orderId].main = row;
+              grouped[orderId].type = desc.startsWith('koop') ? 'BUY' : 'SELL';
+              // Haal de Qty en Price uit de tekst "Koop 4 @ 147,54 EUR"
+              const match = desc.match(/(koop|verkoop)\s+([\d,.]+)\s+@\s+([\d,.]+)/i);
+              if (match) {
+                grouped[orderId].qty = parseNumber(match[2]);
+                grouped[orderId].price = parseNumber(match[3]);
+              }
+            } else if (desc.includes('belasting')) {
+              grouped[orderId].taxes += Math.abs(mutatie);
+            } else if (desc.includes('kosten')) {
+              grouped[orderId].fees += Math.abs(mutatie);
             }
+          });
 
-            // Haal álle transacties van de gebruiker op, ongeacht het geselecteerde tijdsframe in de UI,
-            // om een 100% accurate duplicaat check te garanderen.
-            let allTransactionsForCheck = rawTransactions;
-            try {
-                const allTransRes = await http.get(`/portfolio/transactions?userId=${uid}&period=All`);
-                allTransactionsForCheck = allTransRes.data;
-            } catch (err) {
-                console.warn("Kon niet alle transacties ophalen voor duplicaat check", err);
+          parsedTransactions = Object.values(grouped).filter(g => g.main).map(g => {
+            const row = g.main;
+            return {
+              ticker: row['Product'] || row['Product '],
+              isin: String(row['ISIN'] || '').trim(),
+              transaction_type: g.type,
+              broker_id: 2, // DeGiro ID
+              quantity: g.qty,
+              price: g.price,
+              purchase_time: parseDeGiroDate(row['Datum'], row['Tijd']),
+              fees: g.fees,
+              taxes: g.taxes,
+              currency: row['FX'] || 'EUR',
+              exchange_rate: 1,
+              _brokerName: 'Degiro'
+            };
+          });
+
+        } else if (uploadType === 'etoro') {
+          const sheetName = wb.SheetNames.find(n => n.toLowerCase().includes('accountactiviteit') || n.toLowerCase().includes('account activity'));
+          if (!sheetName) throw new Error("Kon tabblad 'Accountactiviteit' niet vinden in eToro Excel.");
+          const etoroData = XLSX.utils.sheet_to_json(wb.Sheets[sheetName]);
+
+          const grouped = {};
+          etoroData.forEach(row => {
+            const posId = row['Positie-ID'] || row['Position ID'];
+            if (!posId) return;
+            if (!grouped[posId]) grouped[posId] = { fees: 0, transactions: [] };
+
+            const typeRaw = String(row['Type'] || '').toLowerCase();
+            const details = String(row['Details'] || '');
+            const amount = parseNumber(row['Bedrag'] || row['Amount']);
+            const units = parseNumber(row['Eenheden'] || row['Units']);
+
+            // Fallback voor dividenden (soms geen units vermeld in eToro)
+            const actualQty = units > 0 ? units : 1;
+            const actualPrice = units > 0 ? Math.abs(amount) / units : Math.abs(amount);
+
+            if (typeRaw.includes('openen') || typeRaw.includes('open position')) {
+              grouped[posId].transactions.push({
+                type: 'BUY',
+                ticker: details.split('/')[0].trim(),
+                qty: actualQty,
+                price: actualPrice,
+                date: row['Datum'] || row['Date']
+              });
+            } else if (typeRaw.includes('winst/verlies') || typeRaw.includes('profit/loss') || typeRaw.includes('sluiten')) {
+              grouped[posId].transactions.push({
+                type: 'SELL',
+                ticker: details.split('/')[0].trim(),
+                qty: actualQty,
+                price: actualPrice,
+                date: row['Datum'] || row['Date']
+              });
+            } else if (typeRaw.includes('commissie') || typeRaw.includes('commission') || typeRaw.includes('rollover')) {
+              grouped[posId].fees += Math.abs(amount);
+            } else if (typeRaw.includes('dividend')) {
+              grouped[posId].transactions.push({
+                type: 'DIVIDEND',
+                ticker: details.split('/')[0].trim(),
+                qty: actualQty,
+                price: actualPrice,
+                date: row['Datum'] || row['Date']
+              });
             }
+          });
 
-            // === DUPLICAAT CHECK OP DE GEPARSEDE DATA ===
-            const mappedTransactions = parsedTransactions.filter(t => (t.ticker || t.isin) && t.transaction_type && !isNaN(t.quantity) && !isNaN(t.price)).map(row => {
-                // Lokale Duplicaat Check (Vergelijkt met alle transacties in de database)
-                const rowDate = new Date(row.purchase_time).toISOString().split('T')[0];
-                
-                // Zoek ALLE transacties op dezelfde dag voor dit aandeel
-                const dayTransactions = allTransactionsForCheck.filter(t => {
-                    const tDate = new Date(t.purchase_time).toISOString().split('T')[0];
-                    // Controleer op ISIN indien beschikbaar, anders Ticker
-                    const isSameAsset = row.isin ? t.isin === row.isin : t.ticker_symbol === row.ticker;
-                    return isSameAsset && tDate === rowDate;
-                });
-
-                // Exacte/Mogelijke match (zelfde type, qty en ongeveer zelfde prijs)
-                const matchedTransaction = dayTransactions.find(t => 
-                    t.transaction_type === row.transaction_type &&
-                    Math.abs(t.quantity - row.quantity) < 0.0001 &&
-                    Math.abs(t.price - row.price) <= 0.015
-                );
-
-                return {
-                    ...row,
-                    user_id: Number(uid) || 1,
-                    _isDuplicate: !!matchedTransaction, // Interne flag voor weergave
-                    _duplicateMatch: matchedTransaction, // Bewaar de originele transactie
-                    _dayReferences: dayTransactions, // Bewaar referentietransacties van die dag
-                    _selected: !matchedTransaction    // Vink standaard af als het een duplicaat is
-                };
+          parsedTransactions = [];
+          Object.values(grouped).forEach(g => {
+            g.transactions.forEach((t, index) => {
+              parsedTransactions.push({
+                ticker: t.ticker,
+                isin: null,
+                transaction_type: t.type,
+                broker_id: 1, // eToro ID
+                quantity: t.qty,
+                price: t.price,
+                purchase_time: parseEtoroDate(t.date),
+                fees: index === 0 ? g.fees : 0, // Kosten enkel aan het 1ste record van deze positie toewijzen
+                taxes: 0,
+                currency: 'USD',
+                exchange_rate: 1,
+                import_source: 'etoro_statement',
+                _brokerName: 'Etoro'
+              });
             });
+          });
 
-            // Toon het review scherm in plaats van direct door te sturen
-            setImportPreviewData(mappedTransactions);
-            setShowImportReviewModal(true);
-            
-        } catch (error) {
-            console.error(error);
-            alert("Fout bij het inlezen van Excel bestand. Controleer de kolomnamen.");
+        } else {
+          // Standaard Template Parsing
+          parsedTransactions = data.map(row => {
+            const rawBroker = row['Broker'] || row['Platform'] || 'Etoro';
+            let broker_id = 1;
+            if (String(rawBroker).toLowerCase().includes('degiro')) broker_id = 2;
+            else if (String(rawBroker).toLowerCase().includes('saxo')) broker_id = 3;
+            else if (String(rawBroker).toLowerCase().includes('bolero')) broker_id = 4;
+
+            return {
+              ticker: row['Ticker'] || row['Symbol'] || row['Aandeel'],
+              isin: row['ISIN'],
+              transaction_type: (row['Type'] || row['Action'] || row['Actie'])?.toUpperCase(),
+              broker_id: broker_id,
+              quantity: parseFloat(row['Quantity'] || row['Shares'] || row['Aantal']),
+              price: parseFloat(row['Price'] || row['Cost Per Share'] || row['Prijs']),
+              purchase_time: convertExcelDate(row['Date'] || row['Datum']),
+              fees: parseFloat(row['Fees'] || row['Commissions'] || row['Kosten']) || 0,
+              taxes: parseFloat(row['Taxes'] || row['Belasting'] || row['Belastingen']) || 0,
+              currency: row['Currency'] || row['Valuta'] || 'USD',
+              exchange_rate: parseFloat(row['Exchange Rate'] || row['FX Rate'] || row['Wisselkoers']) || 1,
+              _brokerName: rawBroker
+            };
+          });
         }
-        fileInputRef.current.value = ""; // Reset de input
+
+        // Haal álle transacties van de gebruiker op, ongeacht het geselecteerde tijdsframe in de UI,
+        // om een 100% accurate duplicaat check te garanderen.
+        let allTransactionsForCheck = rawTransactions;
+        try {
+          const allTransRes = await http.get(`/portfolio/transactions?userId=${uid}&period=All`);
+          allTransactionsForCheck = allTransRes.data;
+        } catch (err) {
+          console.warn("Kon niet alle transacties ophalen voor duplicaat check", err);
+        }
+
+        // === DUPLICAAT CHECK OP DE GEPARSEDE DATA ===
+        const mappedTransactions = parsedTransactions.filter(t => (t.ticker || t.isin) && t.transaction_type && !isNaN(t.quantity) && !isNaN(t.price)).map(row => {
+          // Lokale Duplicaat Check (Vergelijkt met alle transacties in de database)
+          const rowDate = new Date(row.purchase_time).toISOString().split('T')[0];
+
+          // Zoek ALLE transacties op dezelfde dag voor dit aandeel
+          const dayTransactions = allTransactionsForCheck.filter(t => {
+            const tDate = new Date(t.purchase_time).toISOString().split('T')[0];
+            // Controleer op ISIN indien beschikbaar, anders Ticker
+            const isSameAsset = row.isin ? t.isin === row.isin : t.ticker_symbol === row.ticker;
+            return isSameAsset && tDate === rowDate;
+          });
+
+          // Exacte/Mogelijke match (zelfde type, qty en ongeveer zelfde prijs)
+          const matchedTransaction = dayTransactions.find(t =>
+            t.transaction_type === row.transaction_type &&
+            Math.abs(t.quantity - row.quantity) < 0.0001 &&
+            Math.abs(t.price - row.price) <= 0.015
+          );
+
+          return {
+            ...row,
+            user_id: Number(uid) || 1,
+            _isDuplicate: !!matchedTransaction, // Interne flag voor weergave
+            _duplicateMatch: matchedTransaction, // Bewaar de originele transactie
+            _dayReferences: dayTransactions, // Bewaar referentietransacties van die dag
+            _selected: !matchedTransaction    // Vink standaard af als het een duplicaat is
+          };
+        });
+
+        // Toon het review scherm in plaats van direct door te sturen
+        setImportPreviewData(mappedTransactions);
+        setShowImportReviewModal(true);
+
+      } catch (error) {
+        console.error(error);
+        alert("Fout bij het inlezen van Excel bestand. Controleer de kolomnamen.");
+      }
+      fileInputRef.current.value = ""; // Reset de input
     };
     reader.readAsBinaryString(file);
   };
 
   const convertExcelDate = (excelDate) => {
-      if (!excelDate) return new Date().toISOString();
-      // Als Excel datum een numerieke format (serial) is
-      if (typeof excelDate === 'number') return new Date(Math.round((excelDate - 25569) * 86400 * 1000)).toISOString();
-      // Anders JS dit laten proberen te converteren
-      return new Date(excelDate).toISOString();
+    if (!excelDate) return new Date().toISOString();
+    // Als Excel datum een numerieke format (serial) is
+    if (typeof excelDate === 'number') return new Date(Math.round((excelDate - 25569) * 86400 * 1000)).toISOString();
+    // Anders JS dit laten proberen te converteren
+    return new Date(excelDate).toISOString();
   };
 
   const toggleImportRow = (index) => {
-      const newData = [...importPreviewData];
-      newData[index]._selected = !newData[index]._selected;
-      setImportPreviewData(newData);
+    const newData = [...importPreviewData];
+    newData[index]._selected = !newData[index]._selected;
+    setImportPreviewData(newData);
   };
 
   const confirmImport = async () => {
-      const dataToImport = importPreviewData.filter(t => t._selected);
-      if (dataToImport.length === 0) {
-          alert("Geen transacties geselecteerd om te importeren.");
-          return;
-      }
-      
-      const earliestDate = dataToImport.reduce((min, t) => {
-         const d = new Date(t.purchase_time);
-         return d < min ? d : min;
-      }, new Date());
+    const dataToImport = importPreviewData.filter(t => t._selected);
+    if (dataToImport.length === 0) {
+      alert("Geen transacties geselecteerd om te importeren.");
+      return;
+    }
 
-      const res = await http.post('/portfolio/addMultipleTransactions', { transactions: dataToImport });
-      alert(res.data.message);
-      setShowImportReviewModal(false);
-      fetchPortfolioData();
-      handleRecalculateHistory(true, earliestDate.toISOString().split('T')[0]); // Automatische herberekening op de achtergrond starten
+    const earliestDate = dataToImport.reduce((min, t) => {
+      const d = new Date(t.purchase_time);
+      return d < min ? d : min;
+    }, new Date());
+
+    const res = await http.post('/portfolio/addMultipleTransactions', { transactions: dataToImport });
+    alert(res.data.message);
+    setShowImportReviewModal(false);
+    fetchPortfolioData();
+    handleRecalculateHistory(true, earliestDate.toISOString().split('T')[0]); // Automatische herberekening op de achtergrond starten
   };
 
   // --- Configuratie Donut Chart (Asset Allocation) ---
@@ -1585,8 +1598,8 @@ const PortfolioManager = () => {
     } else { // chartView === 'rendement'
       datasets.push({
         label: 'Asset XIRR',
-        data: history.map(h => (isFinite(h.asset_xirr) ? h.asset_xirr * 100 : null)), 
-        borderColor: '#059669', 
+        data: history.map(h => (isFinite(h.asset_xirr) ? h.asset_xirr * 100 : null)),
+        borderColor: '#059669',
         backgroundColor: 'rgba(5, 150, 105, 0.05)',
         borderWidth: 2,
         pointRadius: 0,
@@ -1596,8 +1609,8 @@ const PortfolioManager = () => {
       });
       datasets.push({
         label: 'Account XIRR',
-        data: history.map(h => (isFinite(h.account_xirr) ? h.account_xirr * 100 : null)), 
-        borderColor: '#d97706', 
+        data: history.map(h => (isFinite(h.account_xirr) ? h.account_xirr * 100 : null)),
+        borderColor: '#d97706',
         backgroundColor: 'rgba(245, 158, 11, 0.1)',
         borderWidth: 2,
         pointRadius: 0,
@@ -1609,35 +1622,35 @@ const PortfolioManager = () => {
 
     if (showTransOnChart) {
       const transData = history.map(h => {
-         const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
-         const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
-         
-         if (dayTrans.length > 0) {
-             return chartView === 'value' ? h.total_value : (h.asset_xirr * 100);
-         }
-         return null;
+        const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
+        const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
+
+        if (dayTrans.length > 0) {
+          return chartView === 'value' ? h.total_value : (h.asset_xirr * 100);
+        }
+        return null;
       });
 
       datasets.push({
-          type: 'line',
-          label: 'Transactions',
-          data: transData,
-          showLine: false,
-          pointBackgroundColor: history.map(h => {
-             const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
-             const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
-             if (dayTrans.length > 0) {
-                 if (dayTrans.some(t => t.transaction_type === 'BUY')) return '#10B981'; // Groen voor Buy
-                 if (dayTrans.some(t => t.transaction_type === 'SELL')) return '#EF4444'; // Rood voor Sell
-                 return '#3B82F6'; // Blauw voor dividend
-             }
-             return 'transparent';
-          }),
-          pointBorderColor: '#fff',
-          pointBorderWidth: 2,
-          pointRadius: 6,
-          pointHoverRadius: 8,
-          pointHitRadius: 10
+        type: 'line',
+        label: 'Transactions',
+        data: transData,
+        showLine: false,
+        pointBackgroundColor: history.map(h => {
+          const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
+          const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
+          if (dayTrans.length > 0) {
+            if (dayTrans.some(t => t.transaction_type === 'BUY')) return '#10B981'; // Groen voor Buy
+            if (dayTrans.some(t => t.transaction_type === 'SELL')) return '#EF4444'; // Rood voor Sell
+            return '#3B82F6'; // Blauw voor dividend
+          }
+          return 'transparent';
+        }),
+        pointBorderColor: '#fff',
+        pointBorderWidth: 2,
+        pointRadius: 6,
+        pointHoverRadius: 8,
+        pointHitRadius: 10
       });
     }
 
@@ -1654,55 +1667,55 @@ const PortfolioManager = () => {
         const endDate = new Date(clickedRawDate);
         const startDate = new Date(endDate);
         startDate.setFullYear(startDate.getFullYear() - 1);
-        
+
         setCustomEndDate(endDate.toISOString().split('T')[0]);
         setCustomStartDate(startDate.toISOString().split('T')[0]);
         setChartPeriod('Custom');
       }
     },
-    plugins: { 
+    plugins: {
       legend: { display: false }, // Snowball verbergt standaard de chart.js legend voor clean look
-      tooltip: { 
+      tooltip: {
         backgroundColor: 'rgba(17, 24, 39, 0.95)',
         titleFont: { size: 13, family: 'Inter, sans-serif', weight: 'normal', color: '#9CA3AF' },
         bodyFont: { size: 14, family: 'Inter, sans-serif', weight: 'bold' },
         padding: 12,
         cornerRadius: 8,
         displayColors: false,
-        mode: 'index', 
-        intersect: false, 
-        callbacks: { 
+        mode: 'index',
+        intersect: false,
+        callbacks: {
           title: (items) => { return items[0].label; },
           label: (context) => {
             if (isIncognito) return '••••••';
             if (context.dataset.label === 'Transactions') {
-               const h = history[context.dataIndex];
-               const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
-               const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
-               if (dayTrans.length === 0) return null;
-               
-               const grouped = {};
-               dayTrans.forEach(t => {
-                   const key = `${t.transaction_type}_${t.ticker_symbol || 'Asset'}`;
-                   if (!grouped[key]) {
-                       grouped[key] = { type: t.transaction_type, ticker: t.ticker_symbol || 'Asset', totalValue: 0, totalQty: 0 };
-                   }
-                   grouped[key].totalValue += (t.quantity * t.price);
-                   grouped[key].totalQty += t.quantity;
-               });
+              const h = history[context.dataIndex];
+              const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
+              const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
+              if (dayTrans.length === 0) return null;
 
-               return Object.values(grouped).map(g => `${g.type} ${g.ticker}: ${formatCurrency(g.totalValue)}`);
+              const grouped = {};
+              dayTrans.forEach(t => {
+                const key = `${t.transaction_type}_${t.ticker_symbol || 'Asset'}`;
+                if (!grouped[key]) {
+                  grouped[key] = { type: t.transaction_type, ticker: t.ticker_symbol || 'Asset', totalValue: 0, totalQty: 0 };
+                }
+                grouped[key].totalValue += (t.quantity * t.price);
+                grouped[key].totalQty += t.quantity;
+              });
+
+              return Object.values(grouped).map(g => `${g.type} ${g.ticker}: ${formatCurrency(g.totalValue)}`);
             }
-            return chartView === 'value' 
-              ? `${formatCurrency(context.raw)}` 
-              : `${context.raw?.toFixed(2)}%`; 
-          } 
-        } 
-      } 
+            return chartView === 'value'
+              ? `${formatCurrency(context.raw)}`
+              : `${context.raw?.toFixed(2)}%`;
+          }
+        }
+      }
     },
-    scales: { 
-      x: { grid: { display: false }, border: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' } }, 
-      y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (value) => isIncognito ? '•••' : (chartView === 'value' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(value) : `${value}%`) } } 
+    scales: {
+      x: { grid: { display: false }, border: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' } },
+      y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (value) => isIncognito ? '•••' : (chartView === 'value' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(value) : `${value}%`) } }
     },
     interaction: { mode: 'nearest', axis: 'x', intersect: false },
     hover: { mode: 'nearest', intersect: true }
@@ -1710,83 +1723,88 @@ const PortfolioManager = () => {
 
   const isFiscusBeta = !isAdmin && (userRole === 'fiscus_beta' || previewRole === 'fiscus_beta');
 
-  // Zorg dat fiscus_beta-gebruikers altijd op één van de 3 MVP-tabs blijven en geen strategie/doel-filters zien
+  // Granulaire tab-rechten (GeoDynamics-stijl: elk vinkje bij Rollen & Rechten werkt direct door)
+  const canTab = (key, fallback = true) => {
+    if (isAdmin) return true;
+    if (userPermissions && userPermissions[key] !== undefined) return Boolean(userPermissions[key]);
+    return isFiscusBeta ? false : fallback;
+  };
+
+  // --- Tab Configuratie (100% gestuurd door rol-privileges) ---
+  const TABS = [
+    ...(canTab('canViewPortfolioOverview', true) ? [{ id: 'common', label: isFiscusBeta ? 'Overzicht' : 'Common', icon: 'ph-chart-pie' }] : []),
+    ...(canUseAdvisor ? [{ id: 'advisor', label: 'Strategie Assistent', icon: 'ph-sparkle' }] : []),
+    ...(canTab('canViewPortfolioDiversification', true) ? [{ id: 'diversification', label: 'Diversification', icon: 'ph-chart-polar' }] : []),
+    ...(canTab('canViewPortfolioDividends', true) ? [{ id: 'dividends', label: 'Dividends', icon: 'ph-money' }] : []),
+    ...(canTab('canViewPortfolioGrowth', true) ? [{ id: 'growth', label: 'Growth', icon: 'ph-trend-up' }] : []),
+    ...(canTab('canViewPortfolioMetrics', true) ? [{ id: 'metrics', label: 'Metrics', icon: 'ph-sliders' }] : []),
+    ...(canTab('canViewPortfolioTransactions', true) ? [{ id: 'transactions', label: isFiscusBeta ? 'Transacties' : 'Transactions', icon: 'ph-list-dashes' }] : []),
+    ...(canTab('canViewPortfolioIncome', true) ? [{ id: 'income', label: 'Income', icon: 'ph-wallet' }] : []),
+    ...(canTab('canViewPortfolioTaxes', true) ? [{ id: 'taxes', label: isFiscusBeta ? 'Fiscus & TOB' : 'Taxes', icon: 'ph-wallet' }] : [])
+  ];
+
+  // Zorg dat gebruiker altijd op een toegestane tab staat (ook na rol-wijziging of abonnement-downgrade)
   useEffect(() => {
-    if (isFiscusBeta && !['common', 'transactions', 'taxes'].includes(activeTab)) {
-      setActiveTab('common');
+    const allowedIds = TABS.map(t => t.id);
+    if (allowedIds.length > 0 && !allowedIds.includes(activeTab)) {
+      setActiveTab(allowedIds[0]);
     }
     if (!canUseAdvisor && selectedStrategyPortfolio !== 'ALL') {
       setSelectedStrategyPortfolio('ALL');
     }
-  }, [isFiscusBeta, activeTab, canUseAdvisor, selectedStrategyPortfolio]);
-
-  // --- Tab Configuratie ---
-  const TABS = isFiscusBeta
-    ? [
-        { id: 'common', label: 'Overzicht', icon: 'ph-chart-pie' },
-        { id: 'transactions', label: 'Transacties', icon: 'ph-list-dashes' },
-        { id: 'taxes', label: 'Fiscus & TOB', icon: 'ph-wallet' }
-      ]
-    : [
-        { id: 'common', label: 'Common', icon: 'ph-chart-pie' },
-        ...(canUseAdvisor ? [{ id: 'advisor', label: 'Strategie Assistent', icon: 'ph-sparkle' }] : []),
-        { id: 'diversification', label: 'Diversification', icon: 'ph-chart-polar' },
-        { id: 'dividends', label: 'Dividends', icon: 'ph-money' },
-        { id: 'growth', label: 'Growth', icon: 'ph-trend-up' },
-        { id: 'metrics', label: 'Metrics', icon: 'ph-sliders' },
-        { id: 'transactions', label: 'Transactions', icon: 'ph-list-dashes' },
-        { id: 'income', label: 'Income', icon: 'ph-wallet' },
-        { id: 'taxes', label: 'Taxes', icon: 'ph-wallet' }
-      ];
+    if (!canViewBudget && availableBalanceData?.totalAmount) {
+      setAvailableBalanceData({ totalAmount: 0, balances: {} });
+    }
+  }, [activeTab, canUseAdvisor, selectedStrategyPortfolio, canViewBudget, TABS.length]);
 
   // Lokale filter logica voor de timeframes op de Growth tab (zonder API calls)
   const filterHistoryLocally = (hist, period, start, end) => {
     if (!hist || hist.length === 0) return [];
     if (period === 'All') return hist;
-    
+
     // Bepaal de meest recente datum in de beschikbare historie
-    const latestDateStr = typeof hist[hist.length - 1].date === 'string' 
-      ? hist[hist.length - 1].date.substring(0, 10) 
+    const latestDateStr = typeof hist[hist.length - 1].date === 'string'
+      ? hist[hist.length - 1].date.substring(0, 10)
       : new Date(hist[hist.length - 1].date).toISOString().split('T')[0];
     const latestDate = new Date(latestDateStr);
-    
+
     let startDateStr = '';
     let endDateStr = latestDateStr;
 
     if (period === 'Custom') {
-        if (start && end && start.length === 10 && end.length === 10 && new Date(start) <= new Date(end)) {
-            startDateStr = start;
-            endDateStr = end;
-        } else {
-            return []; // Toon geen data totdat de custom dates correct zijn ingevuld
-        }
+      if (start && end && start.length === 10 && end.length === 10 && new Date(start) <= new Date(end)) {
+        startDateStr = start;
+        endDateStr = end;
+      } else {
+        return []; // Toon geen data totdat de custom dates correct zijn ingevuld
+      }
     } else {
-        const startDate = new Date(latestDate);
-        const upperPeriod = String(period).toUpperCase();
-        if (upperPeriod === '1W' || upperPeriod === '7D') {
-          startDate.setDate(startDate.getDate() - 7);
-        } else if (upperPeriod === '1M') {
-          startDate.setMonth(startDate.getMonth() - 1);
-        } else if (upperPeriod === '3M') {
-          startDate.setMonth(startDate.getMonth() - 3);
-        } else if (upperPeriod === '6M') {
-          startDate.setMonth(startDate.getMonth() - 6);
-        } else if (upperPeriod === 'YTD') {
-          startDate.setMonth(0, 1);
-        } else if (upperPeriod === '1Y') {
-          startDate.setFullYear(startDate.getFullYear() - 1);
-        } else if (upperPeriod === '2Y') {
-          startDate.setFullYear(startDate.getFullYear() - 2);
-        } else if (upperPeriod === '3Y') {
-          startDate.setFullYear(startDate.getFullYear() - 3);
-        } else if (upperPeriod === '5Y') {
-          startDate.setFullYear(startDate.getFullYear() - 5);
-        } else if (upperPeriod === 'ALL') {
-          startDate.setFullYear(1970);
-        } else {
-          startDate.setFullYear(startDate.getFullYear() - 1);
-        }
-        startDateStr = startDate.toISOString().split('T')[0];
+      const startDate = new Date(latestDate);
+      const upperPeriod = String(period).toUpperCase();
+      if (upperPeriod === '1W' || upperPeriod === '7D') {
+        startDate.setDate(startDate.getDate() - 7);
+      } else if (upperPeriod === '1M') {
+        startDate.setMonth(startDate.getMonth() - 1);
+      } else if (upperPeriod === '3M') {
+        startDate.setMonth(startDate.getMonth() - 3);
+      } else if (upperPeriod === '6M') {
+        startDate.setMonth(startDate.getMonth() - 6);
+      } else if (upperPeriod === 'YTD') {
+        startDate.setMonth(0, 1);
+      } else if (upperPeriod === '1Y') {
+        startDate.setFullYear(startDate.getFullYear() - 1);
+      } else if (upperPeriod === '2Y') {
+        startDate.setFullYear(startDate.getFullYear() - 2);
+      } else if (upperPeriod === '3Y') {
+        startDate.setFullYear(startDate.getFullYear() - 3);
+      } else if (upperPeriod === '5Y') {
+        startDate.setFullYear(startDate.getFullYear() - 5);
+      } else if (upperPeriod === 'ALL') {
+        startDate.setFullYear(1970);
+      } else {
+        startDate.setFullYear(startDate.getFullYear() - 1);
+      }
+      startDateStr = startDate.toISOString().split('T')[0];
     }
     return hist.filter(h => {
       const hDateStr = typeof h.date === 'string' ? h.date.substring(0, 10) : new Date(h.date).toISOString().split('T')[0];
@@ -1832,160 +1850,160 @@ const PortfolioManager = () => {
     const datasets = [];
 
     datasets.push({
-        label: 'Portfolio Value',
-        data: filteredHistVal.map(h => h.total_value),
-        borderColor: '#2563eb',
-        backgroundColor: 'rgba(37, 99, 235, 0.1)',
-        borderWidth: 2,
-        fill: true,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-        tension: 0.1
+      label: 'Portfolio Value',
+      data: filteredHistVal.map(h => h.total_value),
+      borderColor: '#2563eb',
+      backgroundColor: 'rgba(37, 99, 235, 0.1)',
+      borderWidth: 2,
+      fill: true,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      tension: 0.1
     });
 
     if (growthShowCostBasis) {
-        datasets.push({
-            label: 'Cost Basis',
-            data: filteredHistVal.map(h => h.net_invested),
-            borderColor: '#9CA3AF',
-            borderWidth: 2,
-            borderDash: [5, 5],
-            fill: false,
-            pointRadius: 0,
-            pointHoverRadius: 4,
-            tension: 0.1
-        });
+      datasets.push({
+        label: 'Cost Basis',
+        data: filteredHistVal.map(h => h.net_invested),
+        borderColor: '#9CA3AF',
+        borderWidth: 2,
+        borderDash: [5, 5],
+        fill: false,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        tension: 0.1
+      });
     }
 
     if (growthShowTrades) {
-        const transData = filteredHistVal.map(h => {
-            const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
-            const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
-            return dayTrans.length > 0 ? h.total_value : null;
-        });
+      const transData = filteredHistVal.map(h => {
+        const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
+        const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
+        return dayTrans.length > 0 ? h.total_value : null;
+      });
 
-        datasets.push({
-            type: 'line',
-            label: 'Trades',
-            data: transData,
-            showLine: false,
-            pointBackgroundColor: filteredHistVal.map(h => {
-                const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
-                const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
-                if (dayTrans.length > 0) {
-                    if (dayTrans.some(t => t.transaction_type === 'BUY')) return '#10B981';
-                    if (dayTrans.some(t => t.transaction_type === 'SELL')) return '#EF4444';
-                    return '#3B82F6';
-                }
-                return 'transparent';
-            }),
-            pointBorderColor: '#fff',
-            pointBorderWidth: 2,
-            pointRadius: 6,
-            pointHoverRadius: 8
-        });
+      datasets.push({
+        type: 'line',
+        label: 'Trades',
+        data: transData,
+        showLine: false,
+        pointBackgroundColor: filteredHistVal.map(h => {
+          const tDateStr = new Date(h.date).toLocaleDateString('nl-BE');
+          const dayTrans = filteredTransactions.filter(t => new Date(t.purchase_time).toLocaleDateString('nl-BE') === tDateStr && ['BUY', 'SELL', 'DIVIDEND'].includes(t.transaction_type));
+          if (dayTrans.length > 0) {
+            if (dayTrans.some(t => t.transaction_type === 'BUY')) return '#10B981';
+            if (dayTrans.some(t => t.transaction_type === 'SELL')) return '#EF4444';
+            return '#3B82F6';
+          }
+          return 'transparent';
+        }),
+        pointBorderColor: '#fff',
+        pointBorderWidth: 2,
+        pointRadius: 6,
+        pointHoverRadius: 8
+      });
     }
 
     return { labels, datasets };
   }, [filteredHistVal, growthShowCostBasis, growthShowTrades, filteredTransactions]);
 
   const growthChart1Options = useMemo(() => ({
-      responsive: true, maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-          legend: { display: false },
-          tooltip: { callbacks: { label: (ctx) => isIncognito ? '••••••' : `${ctx.dataset.label}: ${formatCurrency(ctx.raw)}` } }
-      },
-      scales: {
-          x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' }, border: { display: false } },
-          y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => isIncognito ? '•••' : new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(val) } }
-      }
+    responsive: true, maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: { callbacks: { label: (ctx) => isIncognito ? '••••••' : `${ctx.dataset.label}: ${formatCurrency(ctx.raw)}` } }
+    },
+    scales: {
+      x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' }, border: { display: false } },
+      y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => isIncognito ? '•••' : new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(val) } }
+    }
   }), [displayCurrency]);
 
   const growthChart2Data = useMemo(() => {
-      const labels = filteredHistPerf.map(h => new Date(h.date).toLocaleDateString('nl-BE'));
-      const datasets = [];
+    const labels = filteredHistPerf.map(h => new Date(h.date).toLocaleDateString('nl-BE'));
+    const datasets = [];
 
-      const baselineGain = filteredHistPerf.length > 0 ? (filteredHistPerf[0].total_value - filteredHistPerf[0].net_invested) : 0;
-      const baselineDivs = filteredHistPerf.length > 0 ? filteredHistPerf[0].cumulative_dividends : 0;
-      const baselineValue = filteredHistPerf.length > 0 ? (filteredHistPerf[0].total_value || 1) : 1;
+    const baselineGain = filteredHistPerf.length > 0 ? (filteredHistPerf[0].total_value - filteredHistPerf[0].net_invested) : 0;
+    const baselineDivs = filteredHistPerf.length > 0 ? filteredHistPerf[0].cumulative_dividends : 0;
+    const baselineValue = filteredHistPerf.length > 0 ? (filteredHistPerf[0].total_value || 1) : 1;
 
-      const perfData = filteredHistPerf.map((h) => {
-          const capitalGainAllTime = h.total_value - h.net_invested;
-          const dividendsAllTime = h.cumulative_dividends;
-          
-          let cg = capitalGainAllTime;
-          let div = dividendsAllTime;
+    const perfData = filteredHistPerf.map((h) => {
+      const capitalGainAllTime = h.total_value - h.net_invested;
+      const dividendsAllTime = h.cumulative_dividends;
 
-          if (growthPerfCalcFor === 'period') {
-              cg = capitalGainAllTime - baselineGain;
-              div = dividendsAllTime - baselineDivs;
-          }
+      let cg = capitalGainAllTime;
+      let div = dividendsAllTime;
 
-          if (growthPerfType === 'percent') {
-              const invested = h.net_invested || 1;
-              cg = (cg / invested) * 100;
-              div = (div / invested) * 100;
-          }
-
-          return { capitalGain: cg, dividends: div, totalProfit: cg + div };
-      });
-
-      if (growthPerfGroupBySource) {
-          datasets.push({ label: 'Capital Gain', data: perfData.map(d => d.capitalGain), borderColor: '#10B981', backgroundColor: 'rgba(16, 185, 129, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
-          datasets.push({ label: 'Dividends', data: perfData.map(d => d.dividends), borderColor: '#8B5CF6', backgroundColor: 'rgba(139, 92, 246, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
-      } else {
-          datasets.push({ label: 'Total Profit', data: perfData.map(d => d.totalProfit), borderColor: '#3B82F6', backgroundColor: 'rgba(59, 130, 246, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
+      if (growthPerfCalcFor === 'period') {
+        cg = capitalGainAllTime - baselineGain;
+        div = dividendsAllTime - baselineDivs;
       }
 
-      return { labels, datasets };
+      if (growthPerfType === 'percent') {
+        const invested = h.net_invested || 1;
+        cg = (cg / invested) * 100;
+        div = (div / invested) * 100;
+      }
+
+      return { capitalGain: cg, dividends: div, totalProfit: cg + div };
+    });
+
+    if (growthPerfGroupBySource) {
+      datasets.push({ label: 'Capital Gain', data: perfData.map(d => d.capitalGain), borderColor: '#10B981', backgroundColor: 'rgba(16, 185, 129, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
+      datasets.push({ label: 'Dividends', data: perfData.map(d => d.dividends), borderColor: '#8B5CF6', backgroundColor: 'rgba(139, 92, 246, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
+    } else {
+      datasets.push({ label: 'Total Profit', data: perfData.map(d => d.totalProfit), borderColor: '#3B82F6', backgroundColor: 'rgba(59, 130, 246, 0.1)', borderWidth: 2, fill: true, pointRadius: 0, pointHoverRadius: 4, tension: 0.1 });
+    }
+
+    return { labels, datasets };
   }, [filteredHistPerf, growthPerfCalcFor, growthPerfType, growthPerfGroupBySource]);
 
   const growthChart2Options = useMemo(() => ({
-      responsive: true, maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { position: 'top', align: 'end', labels: { usePointStyle: true, boxWidth: 8 } }, tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${growthPerfType === 'value' ? formatCurrency(ctx.raw) : ctx.raw.toFixed(2) + '%'}` } } },
-      scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' }, border: { display: false } }, y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => growthPerfType === 'value' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(val) : `${val}%` } } }
+    responsive: true, maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { position: 'top', align: 'end', labels: { usePointStyle: true, boxWidth: 8 } }, tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${growthPerfType === 'value' ? formatCurrency(ctx.raw) : ctx.raw.toFixed(2) + '%'}` } } },
+    scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' }, border: { display: false } }, y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => growthPerfType === 'value' ? new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, maximumSignificantDigits: 3, notation: "compact", compactDisplay: "short" }).format(val) : `${val}%` } } }
   }), [growthPerfType, displayCurrency]);
 
   const dynamicsChartData = useMemo(() => {
-      const labels = dynamicsData.map(d => d.period);
-      const data = dynamicsData.map(d => dynamicsDisplay === 'percent' ? d.returnPercent : d.returnValue);
-      
-      return {
-          labels,
-          datasets: [{
-              label: 'Return',
-              data,
-              backgroundColor: data.map(v => v >= 0 ? 'rgba(16, 185, 129, 0.6)' : 'rgba(239, 68, 68, 0.6)'),
-              borderColor: data.map(v => v >= 0 ? 'rgb(16, 185, 129)' : 'rgb(239, 68, 68)'),
-              borderWidth: 1,
-          }]
-      };
+    const labels = dynamicsData.map(d => d.period);
+    const data = dynamicsData.map(d => dynamicsDisplay === 'percent' ? d.returnPercent : d.returnValue);
+
+    return {
+      labels,
+      datasets: [{
+        label: 'Return',
+        data,
+        backgroundColor: data.map(v => v >= 0 ? 'rgba(16, 185, 129, 0.6)' : 'rgba(239, 68, 68, 0.6)'),
+        borderColor: data.map(v => v >= 0 ? 'rgb(16, 185, 129)' : 'rgb(239, 68, 68)'),
+        borderWidth: 1,
+      }]
+    };
   }, [dynamicsData, dynamicsDisplay]);
 
   const dynamicsChartOptions = useMemo(() => ({
-      responsive: true, maintainAspectRatio: false,
-      plugins: {
-          legend: { display: false },
-          tooltip: {
-              callbacks: {
-                  label: (ctx) => {
-                      const value = ctx.raw;
-                      return dynamicsDisplay === 'percent' ? `${value.toFixed(2)}%` : formatCurrency(value);
-                  }
-              }
+    responsive: true, maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        callbacks: {
+          label: (ctx) => {
+            const value = ctx.raw;
+            return dynamicsDisplay === 'percent' ? `${value.toFixed(2)}%` : formatCurrency(value);
           }
-      },
-      scales: {
-          x: { grid: { display: false }, ticks: { autoSkip: true, maxTicksLimit: 12 } },
-          y: {
-              grid: { color: '#F3F4F6' },
-              ticks: {
-                  callback: (val) => dynamicsDisplay === 'percent' ? `${val.toFixed(0)}%` : new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, notation: "compact", compactDisplay: "short" }).format(val)
-              }
-          }
+        }
       }
+    },
+    scales: {
+      x: { grid: { display: false }, ticks: { autoSkip: true, maxTicksLimit: 12 } },
+      y: {
+        grid: { color: '#F3F4F6' },
+        ticks: {
+          callback: (val) => dynamicsDisplay === 'percent' ? `${val.toFixed(0)}%` : new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, notation: "compact", compactDisplay: "short" }).format(val)
+        }
+      }
+    }
   }), [dynamicsDisplay, displayCurrency]);
 
   // --- Dividends Tab Logica ---
@@ -1996,25 +2014,25 @@ const PortfolioManager = () => {
   const filteredDivs = useMemo(() => {
     if (!dividendTransactions || dividendTransactions.length === 0) return [];
     if (divTimeframe === 'All') return dividendTransactions;
-    
+
     let startDateStr = '';
     let endDateStr = new Date().toISOString().split('T')[0];
 
     if (divTimeframe === 'Custom') {
-        if (divStart && divEnd && divStart.length === 10 && divEnd.length === 10 && new Date(divStart) <= new Date(divEnd)) {
-            startDateStr = divStart;
-            endDateStr = divEnd;
-        } else {
-            return []; 
-        }
+      if (divStart && divEnd && divStart.length === 10 && divEnd.length === 10 && new Date(divStart) <= new Date(divEnd)) {
+        startDateStr = divStart;
+        endDateStr = divEnd;
+      } else {
+        return [];
+      }
     } else {
-        const { start: s, end: e } = calculateDatesForPeriod(divTimeframe);
-        startDateStr = s;
-        endDateStr = e;
+      const { start: s, end: e } = calculateDatesForPeriod(divTimeframe);
+      startDateStr = s;
+      endDateStr = e;
     }
     return dividendTransactions.filter(d => {
-        const dDate = new Date(d.purchase_time).toISOString().split('T')[0];
-        return dDate >= startDateStr && dDate <= endDateStr;
+      const dDate = new Date(d.purchase_time).toISOString().split('T')[0];
+      return dDate >= startDateStr && dDate <= endDateStr;
     });
   }, [dividendTransactions, divTimeframe, divStart, divEnd]);
 
@@ -2031,7 +2049,7 @@ const PortfolioManager = () => {
         const q = Math.floor(date.getMonth() / 3) + 1;
         key = `${date.getFullYear()}-Q${q}`;
       }
-      
+
       if (!grouped[key]) grouped[key] = 0;
       grouped[key] += (d.quantity * d.price) - (d.taxes || 0); // Netto dividend
     });
@@ -2046,9 +2064,9 @@ const PortfolioManager = () => {
   }, [filteredDivs, divGrouping]);
 
   const divChartOptions = useMemo(() => ({
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => `Netto Dividend: ${formatCurrency(ctx.raw)}` } } },
-      scales: { x: { grid: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' } }, y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, notation: "compact", compactDisplay: "short" }).format(val) } } }
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => `Netto Dividend: ${formatCurrency(ctx.raw)}` } } },
+    scales: { x: { grid: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF' } }, y: { grid: { color: '#F3F4F6' }, border: { display: false }, ticks: { font: { family: 'Inter, sans-serif' }, color: '#9CA3AF', callback: (val) => new Intl.NumberFormat('en-US', { style: 'currency', currency: displayCurrency, notation: "compact", compactDisplay: "short" }).format(val) } } }
   }), [displayCurrency]);
 
   const totalDivsPeriod = useMemo(() => filteredDivs.reduce((sum, d) => sum + ((d.quantity * d.price) - (d.taxes || 0)), 0), [filteredDivs]);
@@ -2109,11 +2127,10 @@ const PortfolioManager = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => startTransition(() => setActiveTab(tab.id))}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition-all text-left ${
-                    isActive
-                      ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                      : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
-                  }`}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition-all text-left ${isActive
+                    ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
+                    : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                    }`}
                 >
                   <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
                   <span>{tab.label}</span>
@@ -2130,11 +2147,10 @@ const PortfolioManager = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedStrategyPortfolio('ALL')}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
-                    selectedStrategyPortfolio === 'ALL'
-                      ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
-                      : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
-                  }`}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${selectedStrategyPortfolio === 'ALL'
+                    ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                    : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                    }`}
                 >
                   <span className="truncate">🌐 Totaalbeeld</span>
                   <span className="text-[10px] font-bold text-gray-400 shrink-0 privacy-blur">
@@ -2151,11 +2167,10 @@ const PortfolioManager = () => {
                       key={optId}
                       type="button"
                       onClick={() => setSelectedStrategyPortfolio(optId)}
-                      className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
-                        isSel
-                          ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
-                          : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
-                      }`}
+                      className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${isSel
+                        ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                        : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                        }`}
                       title={`${sp.name} — Waarde: €${Number(sp.currentValueEur || 0).toFixed(2)}`}
                     >
                       <span className="truncate">{icon} {sp.name}</span>
@@ -2170,11 +2185,10 @@ const PortfolioManager = () => {
                   <button
                     type="button"
                     onClick={() => setSelectedStrategyPortfolio('OTHER_ETF')}
-                    className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${
-                      selectedStrategyPortfolio === 'OTHER_ETF'
-                        ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
-                        : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
-                    }`}
+                    className={`w-full flex items-center justify-between gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-all text-left ${selectedStrategyPortfolio === 'OTHER_ETF'
+                      ? 'font-black text-emerald-700 bg-emerald-50/90 border border-emerald-200 shadow-2xs'
+                      : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                      }`}
                   >
                     <span className="truncate">📦 Overige ETF&apos;s</span>
                     <span className="text-[10px] font-black text-gray-400 shrink-0 privacy-blur">
@@ -2207,12 +2221,6 @@ const PortfolioManager = () => {
                   USD ($)
                 </button>
               </div>
-            </div>
-
-            {/* Data & Synchronisatie Status Badge */}
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
-              <DataStatusIndicator />
             </div>
 
             {/* Synchroniseer */}
@@ -2274,11 +2282,10 @@ const PortfolioManager = () => {
                         startTransition(() => setActiveTab(tab.id));
                         setMobileDrawerOpen(false);
                       }}
-                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all text-left ${
-                        isActive
-                          ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                          : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-50'
-                      }`}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all text-left ${isActive
+                        ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
+                        : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+                        }`}
                     >
                       <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
                       <span>{tab.label}</span>
@@ -2306,12 +2313,6 @@ const PortfolioManager = () => {
                     USD ($)
                   </button>
                 </div>
-              </div>
-
-              {/* Data & Synchronisatie Status Badge */}
-              <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between px-1 shrink-0">
-                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
-                <DataStatusIndicator />
               </div>
 
               {/* Onderaan in mobiel menu: Synchroniseer */}
@@ -2371,8 +2372,8 @@ const PortfolioManager = () => {
                       {matchedSub
                         ? `${matchedSub.strategyType === 'ETF' ? '🛡️' : matchedSub.strategyType === 'CRYPTO' ? '🪙' : '💎'} ${matchedSub.name} (${formatCurrency(matchedSub.currentValueEur)})`
                         : selectedStrategyPortfolio === 'OTHER_ETF'
-                        ? "📦 Overige ETF's (Om te zetten naar WEBN)"
-                        : selectedStrategyPortfolio}
+                          ? "📦 Overige ETF's (Om te zetten naar WEBN)"
+                          : selectedStrategyPortfolio}
                     </strong>
                   </span>
                 </div>
@@ -2414,6 +2415,20 @@ const PortfolioManager = () => {
               </div>
             </div>
           )}
+
+          {/* Mobiele paginatitel (enkel titel bovenaan; geen dubbele tab-knoppen!) */}
+          {(() => {
+            const activeTabObj = TABS.find(t => t.id === activeTab) || TABS[0];
+            if (!activeTabObj) return null;
+            return (
+              <div className="md:hidden flex items-center justify-between px-1 pb-2">
+                <h1 className="text-lg font-black text-gray-900 flex items-center gap-2 tracking-tight">
+                  <i className={`ph-fill ${activeTabObj.icon} text-blue-600 text-xl`}></i>
+                  <span>{activeTabObj.label}</span>
+                </h1>
+              </div>
+            );
+          })()}
 
           {/* --- TAB CONTENT: COMMON --- */}
           {activeTab === 'common' && !loading && rawTransactions.length === 0 ? (
@@ -2468,245 +2483,245 @@ const PortfolioManager = () => {
               </div>
             </div>
           ) : activeTab === 'common' && (
-        <OverviewTab
-          history={history}
-          lineData={lineData}
-          lineOptions={lineOptions}
-          processedHoldings={processedHoldings}
-          baseHoldingsForDate={baseHoldingsForDate}
-          holdingsSort={holdingsSort}
-          handleHoldingsSort={handleHoldingsSort}
-          getSortIcon={getSortIcon}
-          formatCurrency={formatCurrency}
-          formatPercentage={formatPercentage}
-          isIncognito={isIncognito}
-          chartView={chartView}
-          showTransOnChart={showTransOnChart}
-          setShowTransOnChart={setShowTransOnChart}
-          holdingsSearch={holdingsSearch}
-          setHoldingsSearch={setHoldingsSearch}
-          loading={loading}
-          historyTimelineData={historyTimelineData}
-          timelineSliderIdx={effectiveSliderIdx}
-          setTimelineSliderIdx={setTimelineSliderIdx}
-          activeTimeMachinePoint={activeTimeMachinePoint}
-          isViewingHistoricalDate={isViewingHistoricalDate}
-          selectedBrokerFilter={selectedBrokerFilter}
-          setSelectedBrokerFilter={setSelectedBrokerFilter}
-          selectedTypes={selectedTypes}
-          setSelectedTypes={setSelectedTypes}
-          brokerCash={brokerCash}
-          totalCashDisplay={totalCashDisplay}
-          otherCashSum={otherCashSum}
-          availableBalanceData={availableBalanceData}
-          brokerTotals={brokerTotals}
-          setIsBrokerSyncOpen={setIsBrokerSyncOpen}
-          strategyPortfoliosData={strategyPortfoliosData}
-          onRefreshStrategyPortfolios={fetchPortfolioData}
-        />
-      )}
+            <OverviewTab
+              history={history}
+              lineData={lineData}
+              lineOptions={lineOptions}
+              processedHoldings={processedHoldings}
+              baseHoldingsForDate={baseHoldingsForDate}
+              holdingsSort={holdingsSort}
+              handleHoldingsSort={handleHoldingsSort}
+              getSortIcon={getSortIcon}
+              formatCurrency={formatCurrency}
+              formatPercentage={formatPercentage}
+              isIncognito={isIncognito}
+              chartView={chartView}
+              showTransOnChart={showTransOnChart}
+              setShowTransOnChart={setShowTransOnChart}
+              holdingsSearch={holdingsSearch}
+              setHoldingsSearch={setHoldingsSearch}
+              loading={loading}
+              historyTimelineData={historyTimelineData}
+              timelineSliderIdx={effectiveSliderIdx}
+              setTimelineSliderIdx={setTimelineSliderIdx}
+              activeTimeMachinePoint={activeTimeMachinePoint}
+              isViewingHistoricalDate={isViewingHistoricalDate}
+              selectedBrokerFilter={selectedBrokerFilter}
+              setSelectedBrokerFilter={setSelectedBrokerFilter}
+              selectedTypes={selectedTypes}
+              setSelectedTypes={setSelectedTypes}
+              brokerCash={brokerCash}
+              totalCashDisplay={totalCashDisplay}
+              otherCashSum={otherCashSum}
+              availableBalanceData={availableBalanceData}
+              brokerTotals={brokerTotals}
+              setIsBrokerSyncOpen={setIsBrokerSyncOpen}
+              strategyPortfoliosData={strategyPortfoliosData}
+              onRefreshStrategyPortfolios={fetchPortfolioData}
+            />
+          )}
 
-      {/* --- TAB CONTENT: DIVERSIFICATION --- */}
-      {activeTab === 'diversification' && (
-        <DiversificationTab
-          filteredHoldings={filteredHoldings}
-          baseHoldingsForDate={baseHoldingsForDate}
-          donutData={donutData}
-          donutOptions={donutOptions}
-          isIncognito={isIncognito}
-          formatCurrency={formatCurrency}
-          loading={loading}
-          historyTimelineData={historyTimelineData}
-          timelineSliderIdx={effectiveSliderIdx}
-          setTimelineSliderIdx={setTimelineSliderIdx}
-          activeTimeMachinePoint={activeTimeMachinePoint}
-          isViewingHistoricalDate={isViewingHistoricalDate}
-          selectedBrokerFilter={selectedBrokerFilter}
-          setSelectedBrokerFilter={setSelectedBrokerFilter}
-          selectedTypes={selectedTypes}
-          setSelectedTypes={setSelectedTypes}
-          brokerTotals={brokerTotals}
-        />
-      )}
+          {/* --- TAB CONTENT: DIVERSIFICATION --- */}
+          {activeTab === 'diversification' && (
+            <DiversificationTab
+              filteredHoldings={filteredHoldings}
+              baseHoldingsForDate={baseHoldingsForDate}
+              donutData={donutData}
+              donutOptions={donutOptions}
+              isIncognito={isIncognito}
+              formatCurrency={formatCurrency}
+              loading={loading}
+              historyTimelineData={historyTimelineData}
+              timelineSliderIdx={effectiveSliderIdx}
+              setTimelineSliderIdx={setTimelineSliderIdx}
+              activeTimeMachinePoint={activeTimeMachinePoint}
+              isViewingHistoricalDate={isViewingHistoricalDate}
+              selectedBrokerFilter={selectedBrokerFilter}
+              setSelectedBrokerFilter={setSelectedBrokerFilter}
+              selectedTypes={selectedTypes}
+              setSelectedTypes={setSelectedTypes}
+              brokerTotals={brokerTotals}
+            />
+          )}
 
-      {/* --- TAB CONTENT: TRANSACTIONS --- */}
-      {activeTab === 'transactions' && (
-        <TransactionsTab
-          transTypeFilter={transTypeFilter}
-          setTransTypeFilter={setTransTypeFilter}
-          transPlatformFilter={transPlatformFilter}
-          setTransPlatformFilter={setTransPlatformFilter}
-          availablePlatforms={availablePlatforms}
-          transSearch={transSearch}
-          setTransSearch={setTransSearch}
-          transSort={transSort}
-          handleTransSort={handleTransSort}
-          getSortIcon={getSortIcon}
-          currentTransactions={currentTransactions}
-          processedTransactions={processedTransactions}
-          transCurrentPage={transCurrentPage}
-          setTransCurrentPage={setTransCurrentPage}
-          totalTransPages={totalTransPages}
-          transPerPage={transPerPage}
-          potentialDuplicates={potentialDuplicates}
-          handleDismissDuplicate={handleDismissDuplicate}
-          setTransactionToDelete={setTransactionToDelete}
-          setTransactionToEdit={setTransactionToEdit}
-          setIsEditModalOpen={setIsEditModalOpen}
-          isIncognito={isIncognito}
-          formatCurrency={formatCurrency}
-          displayCurrency={displayCurrency}
-          isDemo={isDemo}
-          loading={loading}
-          onOpenBrokerSync={() => setIsBrokerSyncOpen(true)}
-          onOpenAddModal={() => setIsAddModalOpen(true)}
-        />
-      )}
+          {/* --- TAB CONTENT: TRANSACTIONS --- */}
+          {activeTab === 'transactions' && (
+            <TransactionsTab
+              transTypeFilter={transTypeFilter}
+              setTransTypeFilter={setTransTypeFilter}
+              transPlatformFilter={transPlatformFilter}
+              setTransPlatformFilter={setTransPlatformFilter}
+              availablePlatforms={availablePlatforms}
+              transSearch={transSearch}
+              setTransSearch={setTransSearch}
+              transSort={transSort}
+              handleTransSort={handleTransSort}
+              getSortIcon={getSortIcon}
+              currentTransactions={currentTransactions}
+              processedTransactions={processedTransactions}
+              transCurrentPage={transCurrentPage}
+              setTransCurrentPage={setTransCurrentPage}
+              totalTransPages={totalTransPages}
+              transPerPage={transPerPage}
+              potentialDuplicates={potentialDuplicates}
+              handleDismissDuplicate={handleDismissDuplicate}
+              setTransactionToDelete={setTransactionToDelete}
+              setTransactionToEdit={setTransactionToEdit}
+              setIsEditModalOpen={setIsEditModalOpen}
+              isIncognito={isIncognito}
+              formatCurrency={formatCurrency}
+              displayCurrency={displayCurrency}
+              isDemo={isDemo}
+              loading={loading}
+              onOpenBrokerSync={() => setIsBrokerSyncOpen(true)}
+              onOpenAddModal={() => setIsAddModalOpen(true)}
+            />
+          )}
 
-      {/* --- TAB CONTENT: GROWTH --- */}
-      {activeTab === 'growth' && (
-        <GrowthTab
-          history={history}
-          categoryHistories={categoryHistories}
-          availableAssetTypes={availableAssetTypes}
-          selectedBenchmark={selectedBenchmark}
-          setSelectedBenchmark={setSelectedBenchmark}
-          benchmarkHistory={benchmarkHistory}
-          selectedTypes={selectedTypes}
-          setSelectedTypes={setSelectedTypes}
-          toggleType={toggleType}
-          displayCurrency={displayCurrency}
-          setDisplayCurrency={setDisplayCurrency}
-          filteredHistVal={filteredHistVal}
-          filteredHistPerf={filteredHistPerf}
-          growthChart1Data={growthChart1Data}
-          growthChart1Options={growthChart1Options}
-          growthShowCostBasis={growthShowCostBasis}
-          setGrowthShowCostBasis={setGrowthShowCostBasis}
-          growthShowTrades={growthShowTrades}
-          setGrowthShowTrades={setGrowthShowTrades}
-          valPeriod={valPeriod}
-          setValPeriod={setValPeriod}
-          valStart={valStart}
-          setValStart={setValStart}
-          valEnd={valEnd}
-          setValEnd={setValEnd}
-          perfPeriod={perfPeriod}
-          setPerfPeriod={setPerfPeriod}
-          perfStart={perfStart}
-          setPerfStart={setPerfStart}
-          perfEnd={perfEnd}
-          setPerfEnd={setPerfEnd}
-          growthPerfType={growthPerfType}
-          setGrowthPerfType={setGrowthPerfType}
-          growthPerfCalcFor={growthPerfCalcFor}
-          setGrowthPerfCalcFor={setGrowthPerfCalcFor}
-          growthPerfGroupBySource={growthPerfGroupBySource}
-          setGrowthPerfGroupBySource={setGrowthPerfGroupBySource}
-          growthChart2Data={growthChart2Data}
-          growthChart2Options={growthChart2Options}
-          dynamicsPeriod={dynamicsPeriod}
-          setDynamicsPeriod={setDynamicsPeriod}
-          dynamicsDisplay={dynamicsDisplay}
-          setDynamicsDisplay={setDynamicsDisplay}
-          dynamicsData={dynamicsData}
-          dynamicsLoading={dynamicsLoading}
-          dynamicsView={dynamicsView}
-          setDynamicsView={setDynamicsView}
-          dynamicsChartData={dynamicsChartData}
-          dynamicsChartOptions={dynamicsChartOptions}
-          dynPeriod={dynPeriod}
-          setDynPeriod={setDynPeriod}
-          dynStart={dynStart}
-          setDynStart={setDynStart}
-          dynEnd={dynEnd}
-          setDynEnd={setDynEnd}
-          renderTimeframeSelector={renderTimeframeSelector}
-          formatCurrency={formatCurrency}
-          isIncognito={isIncognito}
-          processedHoldings={processedHoldings}
-          rawTransactions={rawTransactions}
-          handleHoldingsSort={handleHoldingsSort}
-          getSortIcon={getSortIcon}
-          holdingsSort={holdingsSort}
-          formatPercentage={formatPercentage}
-          loading={loading}
-          historyTimelineData={historyTimelineData}
-          timelineSliderIdx={effectiveSliderIdx}
-          setTimelineSliderIdx={setTimelineSliderIdx}
-          activeTimeMachinePoint={activeTimeMachinePoint}
-          isViewingHistoricalDate={isViewingHistoricalDate}
-          selectedBrokerFilter={selectedBrokerFilter}
-          setSelectedBrokerFilter={setSelectedBrokerFilter}
-          brokerTotals={brokerTotals}
-          onRecalculateHistory={handleRecalculateHistory}
-          onCheckAndRepairPrices={handleCheckAndRepairPrices}
-          onUpdateExchangeRates={handleUpdateExchangeRates}
-          isRecalculating={isRecalculating}
-          recalcProgress={recalcProgress}
-          isRepairing={isRepairing}
-          repairProgress={repairProgress}
-        />
-      )}
+          {/* --- TAB CONTENT: GROWTH --- */}
+          {activeTab === 'growth' && (
+            <GrowthTab
+              history={history}
+              categoryHistories={categoryHistories}
+              availableAssetTypes={availableAssetTypes}
+              selectedBenchmark={selectedBenchmark}
+              setSelectedBenchmark={setSelectedBenchmark}
+              benchmarkHistory={benchmarkHistory}
+              selectedTypes={selectedTypes}
+              setSelectedTypes={setSelectedTypes}
+              toggleType={toggleType}
+              displayCurrency={displayCurrency}
+              setDisplayCurrency={setDisplayCurrency}
+              filteredHistVal={filteredHistVal}
+              filteredHistPerf={filteredHistPerf}
+              growthChart1Data={growthChart1Data}
+              growthChart1Options={growthChart1Options}
+              growthShowCostBasis={growthShowCostBasis}
+              setGrowthShowCostBasis={setGrowthShowCostBasis}
+              growthShowTrades={growthShowTrades}
+              setGrowthShowTrades={setGrowthShowTrades}
+              valPeriod={valPeriod}
+              setValPeriod={setValPeriod}
+              valStart={valStart}
+              setValStart={setValStart}
+              valEnd={valEnd}
+              setValEnd={setValEnd}
+              perfPeriod={perfPeriod}
+              setPerfPeriod={setPerfPeriod}
+              perfStart={perfStart}
+              setPerfStart={setPerfStart}
+              perfEnd={perfEnd}
+              setPerfEnd={setPerfEnd}
+              growthPerfType={growthPerfType}
+              setGrowthPerfType={setGrowthPerfType}
+              growthPerfCalcFor={growthPerfCalcFor}
+              setGrowthPerfCalcFor={setGrowthPerfCalcFor}
+              growthPerfGroupBySource={growthPerfGroupBySource}
+              setGrowthPerfGroupBySource={setGrowthPerfGroupBySource}
+              growthChart2Data={growthChart2Data}
+              growthChart2Options={growthChart2Options}
+              dynamicsPeriod={dynamicsPeriod}
+              setDynamicsPeriod={setDynamicsPeriod}
+              dynamicsDisplay={dynamicsDisplay}
+              setDynamicsDisplay={setDynamicsDisplay}
+              dynamicsData={dynamicsData}
+              dynamicsLoading={dynamicsLoading}
+              dynamicsView={dynamicsView}
+              setDynamicsView={setDynamicsView}
+              dynamicsChartData={dynamicsChartData}
+              dynamicsChartOptions={dynamicsChartOptions}
+              dynPeriod={dynPeriod}
+              setDynPeriod={setDynPeriod}
+              dynStart={dynStart}
+              setDynStart={setDynStart}
+              dynEnd={dynEnd}
+              setDynEnd={setDynEnd}
+              renderTimeframeSelector={renderTimeframeSelector}
+              formatCurrency={formatCurrency}
+              isIncognito={isIncognito}
+              processedHoldings={processedHoldings}
+              rawTransactions={rawTransactions}
+              handleHoldingsSort={handleHoldingsSort}
+              getSortIcon={getSortIcon}
+              holdingsSort={holdingsSort}
+              formatPercentage={formatPercentage}
+              loading={loading}
+              historyTimelineData={historyTimelineData}
+              timelineSliderIdx={effectiveSliderIdx}
+              setTimelineSliderIdx={setTimelineSliderIdx}
+              activeTimeMachinePoint={activeTimeMachinePoint}
+              isViewingHistoricalDate={isViewingHistoricalDate}
+              selectedBrokerFilter={selectedBrokerFilter}
+              setSelectedBrokerFilter={setSelectedBrokerFilter}
+              brokerTotals={brokerTotals}
+              onRecalculateHistory={handleRecalculateHistory}
+              onCheckAndRepairPrices={handleCheckAndRepairPrices}
+              onUpdateExchangeRates={handleUpdateExchangeRates}
+              isRecalculating={isRecalculating}
+              recalcProgress={recalcProgress}
+              isRepairing={isRepairing}
+              repairProgress={repairProgress}
+            />
+          )}
 
-      {/* --- TAB CONTENT: DIVIDENDS --- */}
-      {activeTab === 'dividends' && (
-        <DividendsTab
-          divTimeframe={divTimeframe}
-          setDivTimeframe={setDivTimeframe}
-          divStart={divStart}
-          setDivStart={setDivStart}
-          divEnd={divEnd}
-          setDivEnd={setDivEnd}
-          divGrouping={divGrouping}
-          setDivGrouping={setDivGrouping}
-          filteredDivs={filteredDivs}
-          divChartData={divChartData}
-          divChartOptions={divChartOptions}
-          divByAssetData={divByAssetData}
-          totalDivsPeriod={totalDivsPeriod}
-          renderTimeframeSelector={renderTimeframeSelector}
-          formatCurrency={formatCurrency}
-          isIncognito={isIncognito}
-          loading={loading}
-          processedHoldings={processedHoldings}
-          displayCurrency={displayCurrency}
-          historyTimelineData={historyTimelineData}
-          timelineSliderIdx={effectiveSliderIdx}
-          setTimelineSliderIdx={setTimelineSliderIdx}
-          activeTimeMachinePoint={activeTimeMachinePoint}
-          isViewingHistoricalDate={isViewingHistoricalDate}
-          selectedBrokerFilter={selectedBrokerFilter}
-          setSelectedBrokerFilter={setSelectedBrokerFilter}
-          selectedTypes={selectedTypes}
-          setSelectedTypes={setSelectedTypes}
-          brokerTotals={brokerTotals}
-          rawTransactions={rawTransactions}
-          totalCashDisplay={totalCashDisplay}
-        />
-      )}
+          {/* --- TAB CONTENT: DIVIDENDS --- */}
+          {activeTab === 'dividends' && (
+            <DividendsTab
+              divTimeframe={divTimeframe}
+              setDivTimeframe={setDivTimeframe}
+              divStart={divStart}
+              setDivStart={setDivStart}
+              divEnd={divEnd}
+              setDivEnd={setDivEnd}
+              divGrouping={divGrouping}
+              setDivGrouping={setDivGrouping}
+              filteredDivs={filteredDivs}
+              divChartData={divChartData}
+              divChartOptions={divChartOptions}
+              divByAssetData={divByAssetData}
+              totalDivsPeriod={totalDivsPeriod}
+              renderTimeframeSelector={renderTimeframeSelector}
+              formatCurrency={formatCurrency}
+              isIncognito={isIncognito}
+              loading={loading}
+              processedHoldings={processedHoldings}
+              displayCurrency={displayCurrency}
+              historyTimelineData={historyTimelineData}
+              timelineSliderIdx={effectiveSliderIdx}
+              setTimelineSliderIdx={setTimelineSliderIdx}
+              activeTimeMachinePoint={activeTimeMachinePoint}
+              isViewingHistoricalDate={isViewingHistoricalDate}
+              selectedBrokerFilter={selectedBrokerFilter}
+              setSelectedBrokerFilter={setSelectedBrokerFilter}
+              selectedTypes={selectedTypes}
+              setSelectedTypes={setSelectedTypes}
+              brokerTotals={brokerTotals}
+              rawTransactions={rawTransactions}
+              totalCashDisplay={totalCashDisplay}
+            />
+          )}
 
-      {/* --- TAB CONTENT: UNDER CONSTRUCTION (Metrics, Income) --- */}
-      {['metrics', 'income'].includes(activeTab) && (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-16 flex flex-col items-center justify-center text-center">
-           <i className={`ph-fill ${TABS.find(t => t.id === activeTab)?.icon} text-6xl text-gray-200 mb-4`}></i>
-           <h3 className="text-2xl font-bold text-gray-800 mb-2">In Ontwikkeling</h3>
-           <p className="text-gray-500 max-w-md">De functionaliteit voor '{TABS.find(t => t.id === activeTab)?.label}' wordt momenteel gebouwd. Kijk binnenkort nog eens!</p>
-        </div>
-      )}
+          {/* --- TAB CONTENT: UNDER CONSTRUCTION (Metrics, Income) --- */}
+          {['metrics', 'income'].includes(activeTab) && (
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-16 flex flex-col items-center justify-center text-center">
+              <i className={`ph-fill ${TABS.find(t => t.id === activeTab)?.icon} text-6xl text-gray-200 mb-4`}></i>
+              <h3 className="text-2xl font-bold text-gray-800 mb-2">In Ontwikkeling</h3>
+              <p className="text-gray-500 max-w-md">De functionaliteit voor '{TABS.find(t => t.id === activeTab)?.label}' wordt momenteel gebouwd. Kijk binnenkort nog eens!</p>
+            </div>
+          )}
 
-      {activeTab === 'advisor' && canUseAdvisor && (
-        <StrategyAdvisorTab />
-      )}
+          {activeTab === 'advisor' && canUseAdvisor && (
+            <StrategyAdvisorTab />
+          )}
 
-      {activeTab === 'taxes' && (
-          <TaxesTab 
-              transactions={rawTransactions} 
-              rawHoldings={rawHoldings} 
-              displayCurrency={displayCurrency} 
+          {activeTab === 'taxes' && (
+            <TaxesTab
+              transactions={rawTransactions}
+              rawHoldings={rawHoldings}
+              displayCurrency={displayCurrency}
               onUpdate={fetchPortfolioData}
-          />
-      )}
+            />
+          )}
         </div>
       </div>
 
@@ -2731,12 +2746,12 @@ const PortfolioManager = () => {
               <h3 className="text-2xl font-bold mb-2 text-gray-800">Transactie Bewerken</h3>
               <TransactionForm
                 transactionToEdit={transactionToEdit}
-                onSuccess={(txDate) => { 
-                  setIsEditModalOpen(false); 
+                onSuccess={(txDate) => {
+                  setIsEditModalOpen(false);
                   const earliestDate = new Date(Math.min(new Date(txDate), new Date(transactionToEdit.purchase_time))).toISOString().split('T')[0];
-                  setTransactionToEdit(null); 
-                  fetchPortfolioData(); 
-                  handleRecalculateHistory(true, earliestDate); 
+                  setTransactionToEdit(null);
+                  fetchPortfolioData();
+                  handleRecalculateHistory(true, earliestDate);
                 }}
                 onCancel={() => { setIsEditModalOpen(false); setTransactionToEdit(null); }}
               />
@@ -2799,15 +2814,14 @@ const PortfolioManager = () => {
               {logMessages.filter(m => m.type !== 'debug').map((msg, idx) => (
                 <div
                   key={idx}
-                  className={`py-0.5 ${
-                    msg.type === 'error'
-                      ? 'text-rose-400 font-bold'
-                      : msg.type === 'warn'
+                  className={`py-0.5 ${msg.type === 'error'
+                    ? 'text-rose-400 font-bold'
+                    : msg.type === 'warn'
                       ? 'text-amber-300'
                       : msg.type === 'complete'
-                      ? 'text-emerald-400 font-bold'
-                      : 'text-slate-300'
-                  }`}
+                        ? 'text-emerald-400 font-bold'
+                        : 'text-slate-300'
+                    }`}
                 >
                   {msg.message}
                 </div>

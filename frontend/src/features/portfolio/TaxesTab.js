@@ -11,6 +11,19 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
     const [hidePaid, setHidePaid] = useState(false);
     const [baselinePrices, setBaselinePrices] = useState({});
     const [showStrategyAdvisor, setShowStrategyAdvisor] = useState(false);
+    const [showPaymentGuide, setShowPaymentGuide] = useState(false);
+    const [copiedIban, setCopiedIban] = useState(false);
+    const isRealAdmin = (Number(localStorage.getItem('userID')) === 1 || localStorage.getItem('role') === 'admin') && !localStorage.getItem('admin_preview_role');
+    const [activeTaxSubTab, setActiveTaxSubTab] = useState(() => {
+        if (isRealAdmin && typeof window !== 'undefined' && window.innerWidth >= 768) return 'all';
+        return 'tob';
+    });
+
+    const handleCopyTobIban = () => {
+        navigator.clipboard.writeText('BE39 6792 0022 9319');
+        setCopiedIban(true);
+        setTimeout(() => setCopiedIban(false), 2500);
+    };
     
     const userRole = localStorage.getItem('role') || 'user';
     const isDemo = userRole === 'demo';
@@ -416,7 +429,157 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                 </p>
             </div>
 
-            {/* Top Kaarten: Fiscale Samenvatting */}
+            {/* Mobiel-vriendelijke Belgische Betaal- & Aangiftegids (TOB, MyMinfin & CAP NBB) */}
+            <div className="bg-white rounded-2xl border border-blue-200/80 shadow-xs overflow-hidden">
+                <button
+                    type="button"
+                    onClick={() => setShowPaymentGuide(prev => !prev)}
+                    className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left bg-gradient-to-r from-blue-50/80 to-indigo-50/60 hover:from-blue-50 hover:to-indigo-50 transition-colors"
+                >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                            <i className="ph-fill ph-bank text-base"></i>
+                        </span>
+                        <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-black text-gray-900">
+                                Hoe &amp; waar aangeven en betalen in België?
+                            </div>
+                            <div className="text-[11px] text-gray-600 truncate">
+                                Officiële links (MyMinfin, FOD Financiën, CAP NBB) &amp; TOB-rekeningnummer
+                            </div>
+                        </div>
+                    </div>
+                    <span className="text-xs font-bold text-blue-700 shrink-0 flex items-center gap-1">
+                        <span>{showPaymentGuide ? 'Verbergen' : 'Bekijk gids'}</span>
+                        <i className={`ph-bold ${showPaymentGuide ? 'ph-caret-up' : 'ph-caret-down'}`}></i>
+                    </span>
+                </button>
+
+                {showPaymentGuide && (
+                    <div className="p-4 sm:p-5 space-y-4 border-t border-blue-100 text-xs">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            {/* Stap 1: TOB */}
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 flex flex-col justify-between">
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1.5 text-slate-900 font-black">
+                                        <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] flex items-center justify-center">1</span>
+                                        <span>Beurstaks (TOB)</span>
+                                    </div>
+                                    <p className="text-[11px] text-gray-600 leading-relaxed">
+                                        Voor buitenlandse brokers (eToro, Trading 212, IBKR...) dien je de TOB in via <strong>MyMinfin (DIVTAX)</strong> uiterlijk de laatste werkdag van de <strong>2e maand</strong> na de transactiemaand.
+                                    </p>
+                                    <div className="p-2.5 bg-white rounded-lg border border-slate-200 space-y-1">
+                                        <div className="text-[10px] font-bold uppercase text-gray-400">Officiële IBAN FOD Financiën</div>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <code className="font-mono font-bold text-gray-900 text-xs">BE39 6792 0022 9319</code>
+                                            <button
+                                                type="button"
+                                                onClick={handleCopyTobIban}
+                                                className="px-2 py-1 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[10px] shrink-0"
+                                            >
+                                                {copiedIban ? '✓ Gekopieerd' : 'Kopieer'}
+                                            </button>
+                                        </div>
+                                        <div className="text-[10px] text-gray-500">
+                                            BIC: <strong>GEBABEBB</strong> • Inningscentrum Diverse Taksen. Gebruik de gestructureerde mededeling uit MyMinfin.
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                    <a
+                                        href="https://www.minfin.fgov.be/myminfin-web/"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex-1 text-center px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px]"
+                                    >
+                                        Open MyMinfin ↗
+                                    </a>
+                                    <a
+                                        href="https://financien.belgium.be/nl/experten_partners/investeerders/taks-op-beursverrichtingen"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-3 py-2 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 font-bold rounded-lg text-[11px]"
+                                    >
+                                        FOD Info ↗
+                                    </a>
+                                </div>
+                            </div>
+
+                            {/* Stap 2: CAP (NBB) */}
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 flex flex-col justify-between">
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1.5 text-slate-900 font-black">
+                                        <span className="w-5 h-5 rounded-full bg-indigo-600 text-white text-[10px] flex items-center justify-center">2</span>
+                                        <span>Buitenlandse Rekening (CAP)</span>
+                                    </div>
+                                    <p className="text-[11px] text-gray-600 leading-relaxed">
+                                        Elke Belgische belegger met een buitenlandse brokerrekening (bv. DEGIRO, eToro, Trading 212, IBKR, Freedom24) moet deze <strong>eenmalig melden</strong> bij het Centraal Aanspreekpunt (CAP) van de Nationale Bank (met itsme/eID) én jaarlijks aanvinken in de personenbelasting.
+                                    </p>
+                                </div>
+                                <a
+                                    href="https://cappcc.nbb.be/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="w-full text-center px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-[11px]"
+                                >
+                                    Melden bij NBB (CAP) ↗
+                                </a>
+                            </div>
+
+                            {/* Stap 3: Dividenden & Meerwaarde 2026 */}
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 flex flex-col justify-between">
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-1.5 text-slate-900 font-black">
+                                        <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[10px] flex items-center justify-center">3</span>
+                                        <span>Dividenden &amp; Meerwaarde 2026</span>
+                                    </div>
+                                    <p className="text-[11px] text-gray-600 leading-relaxed">
+                                        Buitenlandse dividenden waarop geen Belgische roerende voorheffing werd ingehouden, én gerealiseerde meerwaarden vanaf 2026 boven de <strong>€10.000 vrijstelling</strong> (10% tarief, FIFO met ijkprijs 31/12/2025), geef je 1× per jaar aan via <strong>Tax-on-web (MyMinfin)</strong>.
+                                    </p>
+                                </div>
+                                <a
+                                    href="https://www.minfin.fgov.be/myminfin-web/"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="w-full text-center px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px]"
+                                >
+                                    Naar Tax-on-web ↗
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Sub-tabs voor snelle GSM-navigatie zonder scroll-moeheid */}
+            <div className="bg-white p-1.5 rounded-2xl border border-gray-200 shadow-2xs grid grid-cols-4 gap-1">
+                {[
+                    { id: 'tob', label: 'TOB', icon: 'ph-receipt' },
+                    { id: 'dividends', label: 'Dividenden', icon: 'ph-money' },
+                    { id: 'capital_gains', label: 'Meerwaarde', icon: 'ph-scales' },
+                    { id: 'all', label: 'Alles', icon: 'ph-squares-four' }
+                ].map(tab => {
+                    const isAct = activeTaxSubTab === tab.id;
+                    return (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setActiveTaxSubTab(tab.id)}
+                            className={`py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 ${
+                                isAct
+                                    ? 'bg-blue-600 text-white shadow-xs'
+                                    : 'text-gray-600 hover:bg-gray-100'
+                            }`}
+                        >
+                            <i className={`ph-fill ${tab.icon} text-sm hidden sm:inline`}></i>
+                            <span className="truncate">{tab.label}</span>
+                        </button>
+                    );
+                })}
+            </div>
+
+            {/* Top Kaarten: Fiscale Samenvatting (enkel bij 'Alles' op volledig scherm, of compact per sub-tab) */}
+            {activeTaxSubTab === 'all' && (
             <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 mb-6">
                     <div>
@@ -546,9 +709,11 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                     </div>
                 </div>
             </div>
+            )}
 
             {/* SECTIE: MEERWAARDEBELASTING DETAIL & VERKOPEN */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+            {(activeTaxSubTab === 'capital_gains' || activeTaxSubTab === 'all') && (
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-200">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-4 border-b border-gray-100">
                     <div>
                         <div className="flex items-center gap-2 mb-1">
@@ -813,13 +978,15 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                     )}
                 </div>
             </div>
+            )}
 
             {/* SECTIE: MAANDELIJKS TOB OVERZICHT */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-                <div className="flex justify-between items-center mb-4">
+            {(activeTaxSubTab === 'tob' || activeTaxSubTab === 'all') && (
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-200">
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 mb-4">
                     <div>
-                        <h3 className="text-lg font-bold text-gray-900">Te Betalen TOB (Maandelijks Overzicht)</h3>
-                        <p className="text-xs text-gray-500">Beurstaks over eToro transacties die je periodiek zelf dient aan te geven en te betalen.</p>
+                        <h3 className="text-base sm:text-lg font-bold text-gray-900">Te Betalen TOB (Maandelijks Overzicht)</h3>
+                        <p className="text-xs text-gray-500">Beurstaks over buitenlandse brokertransacties (o.a. eToro, Trading 212, IBKR) die je zelf dient aan te geven en te betalen.</p>
                     </div>
                     <label className="flex items-center cursor-pointer text-sm text-gray-600 font-medium">
                         <input type="checkbox" checked={hidePaid} onChange={e => setHidePaid(e.target.checked)} className="mr-2 rounded text-blue-600 focus:ring-blue-500 w-4 h-4" />
@@ -894,12 +1061,14 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                         </table>
                     </div>
                 ) : (
-                    <p className="text-sm text-gray-500">Geen eToro transacties (zelf aan te geven) gevonden voor de geselecteerde periode.</p>
+                    <p className="text-sm text-gray-500">Geen zelf aan te geven TOB-transacties gevonden voor de geselecteerde periode.</p>
                 )}
             </div>
+            )}
 
             {/* SECTIE: JAARLIJKS DIVIDENDEN OVERZICHT */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+            {(activeTaxSubTab === 'dividends' || activeTaxSubTab === 'all') && (
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-200">
                 <h3 className="text-lg font-bold text-gray-900 mb-2">Dividendbelasting per Jaar</h3>
                 <p className="text-sm text-gray-500 mb-4">Overzicht van netto ontvangen dividenden. De Belgische belastingvrije som bedraagt €833 per jaar (inkomstenjaar 2024+). Bedragen hierboven dien je aan te geven via Code 1444.</p>
                 {yearlyDivsArray.length > 0 ? (
@@ -958,15 +1127,18 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                     <p className="text-sm text-gray-500">Geen dividenden gevonden in de database.</p>
                 )}
             </div>
+            )}
 
             {/* SECTIE: BROKER KOSTEN */}
-            <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
-                <h3 className="text-lg font-bold text-gray-900 mb-4">Broker Gebruik & Externe Kosten</h3>
-                <div className="flex justify-between items-center py-3 border-b border-gray-100">
+            {(activeTaxSubTab === 'tob' || activeTaxSubTab === 'all') && (
+            <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-gray-200">
+                <h3 className="text-base sm:text-lg font-bold text-gray-900 mb-3">Broker Gebruik &amp; Externe Kosten</h3>
+                <div className="flex justify-between items-center py-2.5 border-b border-gray-100 text-sm">
                     <span className="font-medium text-gray-600">Betaalde transactiekosten en makelaarslonen (Fees)</span>
                     <span className="font-bold text-gray-900 privacy-blur">{formatCur(taxData.totalFees)}</span>
                 </div>
             </div>
+            )}
         </div>
     );
 };

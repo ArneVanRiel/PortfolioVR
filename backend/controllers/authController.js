@@ -7,7 +7,9 @@ const crypto = require('crypto');
 const {
     isAdminUser,
     buildUserPermissions,
-    DEFAULT_PERMISSIONS_BY_MODE
+    DEFAULT_PERMISSIONS_BY_MODE,
+    ALL_TRUE_PERMISSIONS,
+    ALL_FALSE_PERMISSIONS
 } = require('../middleware/authMiddleware');
 const {
     isPublicAccessEnabled,
@@ -24,97 +26,37 @@ const SYSTEM_DEFAULT_ROLES = [
     {
         role_key: 'fiscus_beta',
         role_name: '🧾 Bèta Belegger (Portfolio & Fiscus)',
-        description: 'Strakke MVP-rol voor externe gebruikers: enkel Overzicht, Transacties (CSV-Import) en Belgische Fiscus (TOB, Dividenden & Meerwaardebelasting 2026).',
+        description: 'Strakke MVP-rol voor externe gebruikers: Overzicht, Transacties (CSV & Broker API) en Belgische Fiscus (TOB, Dividenden & Meerwaardebelasting 2026).',
         is_system: 1,
-        permissions: {
-            canViewBudget: false,
-            canViewPortfolio: true,
-            canViewDashboard: false,
-            canUseStockStrategy: false,
-            canUseEtfStrategy: false,
-            canViewStrategyBuilder: false,
-            canViewAnalysis: false,
-            canViewScreener: false,
-            canViewFormulas: false,
-            canEditSystemData: false,
-            canReceiveStrategyAlerts: false,
-        }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.fiscus_beta }
     },
     {
         role_key: 'budget_only',
         role_name: '💳 Enkel Budget & Cashflow',
-        description: 'Enkel toegang tot de Budget-module (Overzicht, Cashflow & Rekeningen) en het eigen profiel. Ideaal voor nieuwe testgebruikers of partners zonder beleggingsportfolio.',
+        description: 'Enkel toegang tot de Budget-module (Overzicht, Cashflow & Rekeningen) en het eigen profiel.',
         is_system: 1,
-        permissions: {
-            canViewBudget: true,
-            canViewPortfolio: false,
-            canViewDashboard: false,
-            canUseStockStrategy: false,
-            canUseEtfStrategy: false,
-            canViewStrategyBuilder: false,
-            canViewAnalysis: false,
-            canViewScreener: false,
-            canViewFormulas: false,
-            canEditSystemData: false,
-            canReceiveStrategyAlerts: false,
-        }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.budget_only }
     },
     {
         role_key: 'starter',
         role_name: '📊 Nieuwe Belegger (Enkel Portfolio)',
-        description: 'Nieuwe gebruikers kunnen in het begin alleen hun eigen portfolio, transacties, dividenden en belastingen bijhouden (zonder Strategie Builder, Analyse of Dashboard).',
+        description: 'Portfolio, transacties, dividenden, groei en belastingen bijhouden (zonder Strategie Builder, Analyse of Dashboard).',
         is_system: 1,
-        permissions: {
-            canViewBudget: true,
-            canViewPortfolio: true,
-            canViewDashboard: false,
-            canUseStockStrategy: false,
-            canUseEtfStrategy: false,
-            canViewStrategyBuilder: false,
-            canViewAnalysis: false,
-            canViewScreener: false,
-            canViewFormulas: false,
-            canEditSystemData: false,
-            canReceiveStrategyAlerts: false,
-        }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.portfolio_only }
     },
     {
         role_key: 'pro',
         role_name: '⚡ Portfolio + Strategie Advies (Black-Box)',
-        description: 'Gebruiker houdt eigen portfolio bij én krijgt koop/verkoop-advies, meldingen en inzage in Aandelen Analyse & Strategie Builder, zonder dat jouw geheime DCF-formules of screener zichtbaar zijn.',
+        description: 'Gebruiker houdt eigen portfolio bij én krijgt koop/verkoop-advies, meldingen en inzage in Aandelen Analyse & Strategie Builder, zonder geheime DCF-formules of screener.',
         is_system: 1,
-        permissions: {
-            canViewBudget: true,
-            canViewPortfolio: true,
-            canViewDashboard: true,
-            canUseStockStrategy: true,
-            canUseEtfStrategy: true,
-            canViewStrategyBuilder: true,
-            canViewAnalysis: true,
-            canViewScreener: false,
-            canViewFormulas: false,
-            canEditSystemData: false,
-            canReceiveStrategyAlerts: true,
-        }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.arne_advies }
     },
     {
         role_key: 'admin',
         role_name: '👑 Beheerder (Volledige Toegang)',
         description: 'Volledige inzage in alle pagina\'s, strategieën, screener, backtest, DCF-formules en het beheerderspaneel.',
         is_system: 1,
-        permissions: {
-            canViewBudget: true,
-            canViewPortfolio: true,
-            canViewDashboard: true,
-            canUseStockStrategy: true,
-            canUseEtfStrategy: true,
-            canViewStrategyBuilder: true,
-            canViewAnalysis: true,
-            canViewScreener: true,
-            canViewFormulas: true,
-            canEditSystemData: true,
-            canReceiveStrategyAlerts: true,
-        }
+        permissions: { ...ALL_TRUE_PERMISSIONS }
     },
     {
         role_key: 'demo',
@@ -122,17 +64,10 @@ const SYSTEM_DEFAULT_ROLES = [
         description: 'Alleen-lezen weergave voor demonstratiedoeleinden.',
         is_system: 1,
         permissions: {
-            canViewBudget: true,
-            canViewPortfolio: true,
-            canViewDashboard: true,
-            canUseStockStrategy: true,
-            canUseEtfStrategy: true,
+            ...DEFAULT_PERMISSIONS_BY_MODE.arne_advies,
             canViewStrategyBuilder: false,
-            canViewAnalysis: true,
-            canViewScreener: false,
-            canViewFormulas: false,
-            canEditSystemData: false,
             canReceiveStrategyAlerts: false,
+            canUseBrokerApiSync: false,
         }
     }
 ];
@@ -219,18 +154,7 @@ const resolvePermissionsForUserRow = async (userRow, rolesByKey = null) => {
             role: 'admin',
             role_name: '👑 Beheerder (Volledige Toegang)',
             strategy_mode: 'full_access',
-            permissions: {
-                canViewPortfolio: true,
-                canViewDashboard: true,
-                canUseStockStrategy: true,
-                canUseEtfStrategy: true,
-                canViewStrategyBuilder: true,
-                canViewAnalysis: true,
-                canViewScreener: true,
-                canViewFormulas: true,
-                canEditSystemData: true,
-                canReceiveStrategyAlerts: true,
-            }
+            permissions: { ...ALL_TRUE_PERMISSIONS }
         };
     }
 
@@ -246,8 +170,10 @@ const resolvePermissionsForUserRow = async (userRow, rolesByKey = null) => {
     }
 
     const roleObj = map.get(rawRole) || map.get('starter') || SYSTEM_DEFAULT_ROLES[0];
+    const defaultForRole = DEFAULT_PERMISSIONS_BY_MODE[roleObj.role_key] || ALL_FALSE_PERMISSIONS;
     const perms = {
-        ...SYSTEM_DEFAULT_ROLES[0].permissions,
+        ...ALL_FALSE_PERMISSIONS,
+        ...defaultForRole,
         ...(roleObj.permissions || {})
     };
     const derivedMode = (perms.canUseStockStrategy || perms.canUseEtfStrategy || perms.canViewDashboard) ? 'arne_advies' : 'portfolio_only';
@@ -955,7 +881,7 @@ const createRole = async (req, res) => {
         }
 
         const safePerms = {
-            ...SYSTEM_DEFAULT_ROLES[0].permissions,
+            ...ALL_FALSE_PERMISSIONS,
             ...(permissions || {})
         };
 
@@ -1002,7 +928,7 @@ const updateRole = async (req, res) => {
         try { curPerms = JSON.parse(cur.permissions_json); } catch (e) {}
 
         const nextPerms = {
-            ...SYSTEM_DEFAULT_ROLES[0].permissions,
+            ...ALL_FALSE_PERMISSIONS,
             ...curPerms,
             ...(permissions || {})
         };

@@ -22,7 +22,7 @@ const ideasRoutes = require('./routes/ideasRoutes');
 const cashflowRoutes = require('./routes/cashflowRoutes');
 const authRoutes = require('./routes/authRoutes');
 const verifyToken = require('./middleware/authMiddleware');
-const { requireAdmin } = verifyToken;
+const { requireAdmin, requirePermission } = verifyToken;
 
 const app = express();
 app.use(express.json());
@@ -133,7 +133,7 @@ app.use('/api/screener', verifyToken, requireAdmin, screenerRoutes);
 app.use('/api/backtest', verifyToken, requireAdmin, backtestRoutes);
 app.use('/api/strategies', verifyToken, requireAdmin, strategyRoutes);
 app.use('/api/ideas', verifyToken, ideasRoutes);
-app.use('/api/cashflow', verifyToken, requireAdmin, cashflowRoutes);
+app.use('/api/cashflow', verifyToken, requirePermission('canViewBudget'), cashflowRoutes);
 
 const notificationController = require('./controllers/notificationController');
 app.get('/api/notifications', verifyToken, requireAdmin, notificationController.getNotifications);

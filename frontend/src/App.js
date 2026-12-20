@@ -162,6 +162,7 @@ function App() {
   const isAdmin = isRealAdmin && !isPreviewMode;
 
   const [activeTab, setActiveTab] = useState('');
+  const [activePortfolioTab, setActivePortfolioTab] = useState(() => localStorage.getItem('portfolioActiveTab') || 'common');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [isSidebarPinned, setIsSidebarPinned] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -221,6 +222,32 @@ function App() {
       window.removeEventListener('adminPreviewChanged', onAdminPreviewChanged);
     };
   }, [navigate]);
+
+  useEffect(() => {
+    const onPortfolioTabChanged = (e) => {
+      const nextTab = e?.detail || localStorage.getItem('portfolioActiveTab') || 'common';
+      setActivePortfolioTab(nextTab);
+    };
+    window.addEventListener('portfolioTabChanged', onPortfolioTabChanged);
+    return () => window.removeEventListener('portfolioTabChanged', onPortfolioTabChanged);
+  }, []);
+
+  const handleMobilePortfolioTabClick = (tabId) => {
+    localStorage.setItem('portfolioActiveTab', tabId);
+    setActivePortfolioTab(tabId);
+    if (!location.pathname.startsWith('/portfolio')) {
+      navigate('/portfolio');
+    }
+    window.dispatchEvent(new CustomEvent('setPortfolioTab', { detail: tabId }));
+  };
+
+  const isPortfolioOnlyMobile =
+    !isAdmin &&
+    permissions.canViewPortfolio !== false &&
+    !permissions.canViewBudget &&
+    !permissions.canViewStrategyBuilder &&
+    !permissions.canViewAnalysis &&
+    !permissions.canViewDashboard;
 
   // Functies voor zoekmodal
   const handleOpenSearchModal = () => setShowSearchModal(true);
@@ -486,8 +513,8 @@ function App() {
                 </div>
               )}
 
-              {/* Data & Sync Status Indicator (enkel voor gebruikers met Portfolio/Aandelen toegang) */}
-              {!isDemo && (isAdmin || permissions.canViewPortfolio !== false) && (
+              {/* Data & Sync Status Indicator (enkel 1 plek: in de header, beheerd via canViewDataStatus) */}
+              {!isDemo && (isAdmin || Boolean(permissions.canViewDataStatus)) && (
                 <div className="hidden lg:flex items-center">
                   <DataStatusIndicator />
                 </div>
@@ -725,33 +752,85 @@ function App() {
           </div>
         </main>
 
-        {/* Mobile Bottom Navigation: [Portfolio] [Strategie builder] [Analyse] [Dashboard] */}
+        {/* Mobile Bottom Navigation */}
         {!isLoginPage && (
           <nav className="md:hidden bg-white border-t border-gray-200 flex flex-row justify-around z-50 w-full h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] shadow-xs">
-            {(isAdmin || permissions.canViewPortfolio !== false) && (
-              <MobileBottomLink to="/portfolio" iconClass="ph-fill ph-briefcase" isActive={location.pathname.startsWith('/portfolio')}>
-                Portfolio
-              </MobileBottomLink>
-            )}
-            {(isAdmin || Boolean(permissions.canViewBudget)) && (
-              <MobileBottomLink to="/budget" iconClass="ph-fill ph-wallet" isActive={location.pathname.startsWith('/budget')}>
-                Budget
-              </MobileBottomLink>
-            )}
-            {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
-              <MobileBottomLink to="/strategy-builder" iconClass="ph-fill ph-sliders-horizontal" isActive={location.pathname.startsWith('/strategy-builder')}>
-                Strategie builder
-              </MobileBottomLink>
-            )}
-            {(isAdmin || Boolean(permissions.canViewAnalysis)) && (
-              <MobileBottomLink to="/analysis" iconClass="ph-fill ph-chart-line-up" isActive={location.pathname.startsWith('/analysis')}>
-                Analyse
-              </MobileBottomLink>
-            )}
-            {(isAdmin || Boolean(permissions.canViewDashboard)) && (
-              <MobileBottomLink to="/dashboard" iconClass="ph-fill ph-squares-four" isActive={location.pathname === '/dashboard' || location.pathname === '/'}>
-                Dashboard
-              </MobileBottomLink>
+            {isPortfolioOnlyMobile ? (
+              <>
+                {permissions.canViewPortfolioOverview !== false && (
+                  <button
+                    type="button"
+                    onClick={() => handleMobilePortfolioTabClick('common')}
+                    className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
+                      location.pathname.startsWith('/portfolio') && activePortfolioTab === 'common'
+                        ? 'text-blue-600 bg-blue-50/50'
+                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                    }`}
+                  >
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'common' ? 'block' : 'hidden'}`}></div>
+                    <i className="ph-fill ph-chart-pie text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
+                    <span className="text-[10px] font-bold leading-none">Overzicht</span>
+                  </button>
+                )}
+                {permissions.canViewPortfolioTransactions !== false && (
+                  <button
+                    type="button"
+                    onClick={() => handleMobilePortfolioTabClick('transactions')}
+                    className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
+                      location.pathname.startsWith('/portfolio') && activePortfolioTab === 'transactions'
+                        ? 'text-blue-600 bg-blue-50/50'
+                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                    }`}
+                  >
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'transactions' ? 'block' : 'hidden'}`}></div>
+                    <i className="ph-fill ph-list-dashes text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
+                    <span className="text-[10px] font-bold leading-none">Transacties</span>
+                  </button>
+                )}
+                {permissions.canViewPortfolioTaxes !== false && (
+                  <button
+                    type="button"
+                    onClick={() => handleMobilePortfolioTabClick('taxes')}
+                    className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
+                      location.pathname.startsWith('/portfolio') && activePortfolioTab === 'taxes'
+                        ? 'text-blue-600 bg-blue-50/50'
+                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                    }`}
+                  >
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'taxes' ? 'block' : 'hidden'}`}></div>
+                    <i className="ph-fill ph-receipt text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
+                    <span className="text-[10px] font-bold leading-none">Fiscus &amp; TOB</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {(isAdmin || permissions.canViewPortfolio !== false) && (
+                  <MobileBottomLink to="/portfolio" iconClass="ph-fill ph-briefcase" isActive={location.pathname.startsWith('/portfolio')}>
+                    Portfolio
+                  </MobileBottomLink>
+                )}
+                {(isAdmin || Boolean(permissions.canViewBudget)) && (
+                  <MobileBottomLink to="/budget" iconClass="ph-fill ph-wallet" isActive={location.pathname.startsWith('/budget')}>
+                    Budget
+                  </MobileBottomLink>
+                )}
+                {(isAdmin || Boolean(permissions.canViewStrategyBuilder)) && (
+                  <MobileBottomLink to="/strategy-builder" iconClass="ph-fill ph-sliders-horizontal" isActive={location.pathname.startsWith('/strategy-builder')}>
+                    Strategie builder
+                  </MobileBottomLink>
+                )}
+                {(isAdmin || Boolean(permissions.canViewAnalysis)) && (
+                  <MobileBottomLink to="/analysis" iconClass="ph-fill ph-chart-line-up" isActive={location.pathname.startsWith('/analysis')}>
+                    Analyse
+                  </MobileBottomLink>
+                )}
+                {(isAdmin || Boolean(permissions.canViewDashboard)) && (
+                  <MobileBottomLink to="/dashboard" iconClass="ph-fill ph-squares-four" isActive={location.pathname === '/dashboard' || location.pathname === '/'}>
+                    Dashboard
+                  </MobileBottomLink>
+                )}
+              </>
             )}
           </nav>
         )}

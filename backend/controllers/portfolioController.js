@@ -1910,7 +1910,7 @@ const getPortfolioHistoryTimeline = async (req, res) => {
   const userId = getEffectiveUserId(req);
   const { currency } = req.query;
   const isEur = currency === 'EUR' || !currency ? true : false;
-  const cacheKey = `history_timeline_v1_${userId}_${isEur ? 'EUR' : 'USD'}`;
+  const cacheKey = `history_timeline_v2_${userId}_${isEur ? 'EUR' : 'USD'}`;
 
   const cached = portfolioValuesCache.get(cacheKey);
   if (cached && (Date.now() - cached.timestamp < CACHE_TTL_MS)) {
@@ -2063,6 +2063,19 @@ const getPortfolioHistoryTimeline = async (req, res) => {
       }
     }
     allDatesSet.add(todayStr);
+
+    // Vul elke kalenderdag tussen eerste transactie en vandaag aan zodat het portfolio op elke dag te bekijken is
+    // (dagen zonder nieuwe slotkoers houden automatisch de laatst bekende koers vast via lastKnownPriceByStock)
+    const startCursor = new Date(`${firstDateStr}T00:00:00Z`);
+    const endCursor = new Date(`${todayStr}T00:00:00Z`);
+    const totalDays = Math.max(0, Math.round((endCursor - startCursor) / (24 * 60 * 60 * 1000)));
+    const dailyStart = totalDays > 2000
+      ? new Date(endCursor.getTime() - 2000 * 24 * 60 * 60 * 1000)
+      : startCursor;
+
+    for (let d = new Date(dailyStart); d <= endCursor; d.setUTCDate(d.getUTCDate() + 1)) {
+      allDatesSet.add(d.toISOString().split('T')[0]);
+    }
 
     const sortedDates = Array.from(allDatesSet).sort();
 
