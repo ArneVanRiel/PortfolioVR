@@ -6,156 +6,243 @@ import StockExchangeTable from "./StockExchangeTable";
 import AddStockForm from "./AddStockForm";
 import StocksManagementTable from "./StocksManagementTable";
 
-const PERMISSION_ITEMS = [
-    // --- Hoofdmodules ---
+// Hiërarchische boomstructuur: Hoofdtabbladen met hun deeltabbladen en functies direct eronder!
+const PRIVILEGE_TREE = [
     {
         key: "canViewPortfolio",
-        group: "Hoofdmodules",
-        label: "Module: Portfolio",
-        desc: "Toegang tot het Portfolio-gedeelte van de applicatie.",
+        type: "tab",
+        label: "Portfolio & Belgische Fiscus",
+        desc: "Hoofdtabblad voor portefeuille, transacties en Belgische fiscus.",
+        icon: "ph-briefcase",
+        children: [
+            { key: "canViewPortfolioOverview", type: "subtab", label: "Overzicht", desc: "Posities, totale waarde en vrije broker-cash.", icon: "ph-chart-pie" },
+            { key: "canViewPortfolioTransactions", type: "subtab", label: "Transacties & Grootboek", desc: "Handmatige invoer en CSV/Excel-imports.", icon: "ph-list-dashes" },
+            { key: "canViewPortfolioTaxes", type: "subtab", label: "Fiscus & TOB", desc: "TOB-beurstaks, dividenden, teruggave (1437) & meerwaardebelasting 2026.", icon: "ph-receipt" },
+            { key: "canViewPortfolioDiversification", type: "subtab", label: "Spreiding", desc: "Verdeling per sector, regio en assettype.", icon: "ph-chart-polar" },
+            { key: "canViewPortfolioDividends", type: "subtab", label: "Dividenden Kalender", desc: "Maandelijkse dividendkalender en uitkeringen.", icon: "ph-money" },
+            { key: "canViewPortfolioGrowth", type: "subtab", label: "Groei & XIRR", desc: "Historisch rendement en benchmarkvergelijking.", icon: "ph-trend-up" },
+            { key: "canViewPortfolioMetrics", type: "subtab", label: "Metrics", desc: "Geavanceerde portefeuille-statistieken.", icon: "ph-sliders" },
+            { key: "canViewPortfolioIncome", type: "subtab", label: "Income", desc: "Passief inkomen projecties.", icon: "ph-coins" },
+            { key: "canUseStockStrategy", type: "subtab", label: "Strategie Assistent (Aandelen/Crypto) & Doelen", desc: "Koop-/verkoopkansen en doelen/portefeuille-views.", icon: "ph-sparkle" },
+            { key: "canUseEtfStrategy", type: "subtab", label: "Strategie Assistent (ETF DCA)", desc: "Maandelijks ETF aankoopschema & dip-buy signalen.", icon: "ph-chart-line" },
+            { key: "canUseBrokerApiSync", type: "feature", label: "Functie: Broker API Koppelingen (eToro / DEGIRO Sync)", desc: "Automatische synchronisatie via API-sleutel. Uit = enkel handmatig & CSV.", icon: "ph-plug" },
+        ]
+    },
+    {
+        key: "canViewBudget",
+        type: "tab",
+        label: "Budget & Cashflow",
+        desc: "Hoofdtabblad voor zicht-/spaarrekeningen, vaste kosten en gedeelde partnerrekening.",
+        icon: "ph-wallet",
+        children: []
+    },
+    {
+        key: "canViewAnalysis",
+        type: "tab",
+        label: "Aandelen & ETF Analyse",
+        desc: "Hoofdtabblad met koersgrafieken, MACD en aandelencatalogus.",
+        icon: "ph-chart-line-up",
+        children: [
+            { key: "canViewScreener", type: "feature", label: "Functie: Aandelen Screener", desc: "Geavanceerde aandelen screener.", icon: "ph-funnel" },
+            { key: "canViewFormulas", type: "feature", label: "Functie: Geheime DCF-Formules", desc: "Intrinsieke waarde formules (meestal enkel admin).", icon: "ph-lock-key" },
+            { key: "canEditSystemData", type: "feature", label: "Functie: Systeemdata & SEC Import", desc: "SEC data-import en ruwe berekeningstabellen (enkel admin).", icon: "ph-database" },
+        ]
+    },
+    {
+        key: "canViewStrategyBuilder",
+        type: "tab",
+        label: "Strategie & Backtest",
+        desc: "Hoofdtabblad om eigen beleggingsregels te bouwen en te backtesten.",
+        icon: "ph-sliders-horizontal",
+        children: []
+    },
+    {
+        key: "canViewDashboard",
+        type: "tab",
+        label: "Watchlist & Markt Dashboard",
+        desc: "Hoofdtabblad met watchlist en marktsignalen.",
+        icon: "ph-squares-four",
+        children: [
+            { key: "canViewDataStatus", type: "feature", label: "Functie: Status-indicator (Actueel) in header", desc: "Toont de data-status badge in de bovenbalk.", icon: "ph-pulse" },
+            { key: "canReceiveStrategyAlerts", type: "feature", label: "Functie: Strategie Meldingen (Belletje)", desc: "Notificatie-belletje rechtsboven voor marktsignalen.", icon: "ph-bell-ringing" },
+        ]
+    }
+];
+
+const DEFAULT_APP_CATALOG_FALLBACK = {
+    canViewPortfolio: true,
+    canViewBudget: false,
+    canViewAnalysis: false,
+    canViewStrategyBuilder: false,
+    canViewDashboard: false,
+    canViewPortfolioOverview: true,
+    canViewPortfolioTransactions: true,
+    canViewPortfolioTaxes: true,
+    canViewPortfolioDiversification: true,
+    canViewPortfolioDividends: true,
+    canViewPortfolioGrowth: true,
+    canViewPortfolioMetrics: false,
+    canViewPortfolioIncome: false,
+    canUseStockStrategy: false,
+    canUseEtfStrategy: false,
+    canUseBrokerApiSync: true,
+    canViewDataStatus: false,
+    canReceiveStrategyAlerts: false,
+    canViewScreener: false,
+    canViewFormulas: false,
+    canEditSystemData: false,
+};
+
+const PERMISSION_ITEMS = [
+    // --- 1. Tabbladen (Hoofdmodules) ---
+    {
+        key: "canViewPortfolio",
+        group: "1. Tabbladen",
+        label: "Tabblad: Portfolio & Fiscus",
+        desc: "Hoofdtabblad voor portefeuille, transacties en Belgische fiscus. Uit = niet zichtbaar of kiesbaar voor deze rol.",
         icon: "ph-briefcase"
     },
     {
         key: "canViewBudget",
-        group: "Hoofdmodules",
-        label: "Module: Budget & Cashflow (incl. zicht-/spaarrekeningen)",
-        desc: "Toegang tot Budget, vaste kosten, spaar-/zichtrekeningen en totaal cash-overzicht in de header.",
+        group: "1. Tabbladen",
+        label: "Tabblad: Budget & Cashflow",
+        desc: "Hoofdtabblad voor zicht-/spaarrekeningen, vaste kosten en cashflow. Uit = niet zichtbaar of kiesbaar.",
         icon: "ph-wallet"
     },
     {
-        key: "canViewDashboard",
-        group: "Hoofdmodules",
-        label: "Module: Watchlist & Markt Dashboard",
-        desc: "Toegang tot het algemene dashboard met watchlist en laatste marktsignalen.",
-        icon: "ph-squares-four"
-    },
-    {
         key: "canViewAnalysis",
-        group: "Hoofdmodules",
-        label: "Module: Aandelen Analyse & Ontdekken",
-        desc: "Toegang tot de Analyse pagina met koersgrafieken, MACD en aandelencatalogus.",
+        group: "1. Tabbladen",
+        label: "Tabblad: Aandelen Analyse",
+        desc: "Hoofdtabblad met koersgrafieken, MACD en aandelencatalogus.",
         icon: "ph-chart-line-up"
     },
     {
         key: "canViewStrategyBuilder",
-        group: "Hoofdmodules",
-        label: "Module: Strategie Builder & Backtest",
-        desc: "Toegang tot de Strategie Builder pagina (actieve strategieën kiezen, ontwerpen en backtesten).",
+        group: "1. Tabbladen",
+        label: "Tabblad: Strategie & Backtest",
+        desc: "Hoofdtabblad om eigen beleggingsregels te bouwen en te backtesten.",
         icon: "ph-sliders-horizontal"
     },
+    {
+        key: "canViewDashboard",
+        group: "1. Tabbladen",
+        label: "Tabblad: Watchlist & Markt Dashboard",
+        desc: "Hoofdtabblad met watchlist en marktsignalen.",
+        icon: "ph-squares-four"
+    },
 
-    // --- Portfolio Deeltabs & Koppelingen ---
+    // --- 2. Deeltabbladen ---
     {
         key: "canViewPortfolioOverview",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Overzicht",
-        desc: "Toont het hoofdoverzicht met huidige posities, waarde en vrije broker-cash.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Overzicht",
+        desc: "Hoofdoverzicht met huidige posities, waarde en vrije broker-cash.",
         icon: "ph-chart-pie"
     },
     {
         key: "canViewPortfolioTransactions",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Transacties & Grootboek",
-        desc: "Toont het transactie-grootboek en CSV/Excel-imports.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Transacties & Grootboek",
+        desc: "Transactie-grootboek met handmatige invoer en CSV/Excel-imports.",
         icon: "ph-list-dashes"
     },
     {
         key: "canViewPortfolioTaxes",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Fiscus & TOB",
-        desc: "Toont het Belgisch fiscaal dashboard (TOB, dividenden en FIFO meerwaardebelasting 2026).",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Fiscus & TOB",
+        desc: "Belgisch fiscaal dashboard (TOB, dividenden, dividend-teruggave & meerwaardebelasting 2026).",
         icon: "ph-receipt"
     },
     {
-        key: "canUseBrokerApiSync",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Broker API Koppelingen (eToro API & DEGIRO Sync)",
-        desc: "Laat de gebruiker zijn eigen broker-API koppelen voor automatische synchronisatie.",
-        icon: "ph-plug"
-    },
-    {
         key: "canViewPortfolioDiversification",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Spreiding (Diversification)",
-        desc: "Toont spreiding per sector, regio en assettype.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Spreiding (Diversification)",
+        desc: "Verdeling per sector, regio en assettype (Premium deeltab).",
         icon: "ph-chart-polar"
     },
     {
         key: "canViewPortfolioDividends",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Dividenden",
-        desc: "Toont het uitgebreide dividenden-overzicht en maandelijkse kalender.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Dividenden Kalender",
+        desc: "Uitgebreide dividenden-grafieken en maandelijkse kalender (Premium deeltab).",
         icon: "ph-money"
     },
     {
         key: "canViewPortfolioGrowth",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Groei (XIRR & Benchmark)",
-        desc: "Toont historische rendementsgrafieken en benchmarkvergelijking.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Groei (XIRR & Benchmark)",
+        desc: "Historische rendementsgrafieken en benchmarkvergelijking (Premium deeltab).",
         icon: "ph-trend-up"
     },
     {
         key: "canViewPortfolioMetrics",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Metrics",
-        desc: "Toont geavanceerde portefeuille-statistieken.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Metrics",
+        desc: "Geavanceerde portefeuille-statistieken (Premium deeltab).",
         icon: "ph-sliders"
     },
     {
         key: "canViewPortfolioIncome",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio Tab: Income",
-        desc: "Toont passief inkomen projecties.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Income",
+        desc: "Passief inkomen projecties (Premium deeltab).",
         icon: "ph-coins"
     },
     {
         key: "canUseStockStrategy",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio: Strategie Assistent (Aandelen/Crypto) & Doelen",
-        desc: "Toont de Strategie Assistent deeltab, koop/verkoopkansen en doelen/portefeuille-views.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Strategie Assistent (Aandelen/Crypto) & Doelen",
+        desc: "Toont de Strategie Assistent deeltab en doelen/portefeuille-views.",
         icon: "ph-sparkle"
     },
     {
         key: "canUseEtfStrategy",
-        group: "Portfolio Tabbladen & Koppelingen",
-        label: "Portfolio: Strategie Assistent (ETF DCA Module)",
-        desc: "Toegang tot het maandelijkse ETF aankoopschema en MACD dip-buy signalen.",
+        group: "2. Deeltabbladen",
+        label: "Portfolio → Strategie Assistent (ETF DCA)",
+        desc: "Maandelijks ETF aankoopschema en MACD dip-buy signalen.",
         icon: "ph-chart-line"
     },
 
-    // --- Meldingen & Beheer ---
+    // --- 3. Functies ---
+    {
+        key: "canUseBrokerApiSync",
+        group: "3. Functies",
+        label: "Functie: Broker API Koppelingen (eToro API & DEGIRO Sync)",
+        desc: "Automatische sync via API-sleutel (Premium). Uit = enkel handmatig en CSV-upload.",
+        icon: "ph-plug"
+    },
     {
         key: "canViewDataStatus",
-        group: "Meldingen & Systeem",
-        label: "Header: Status-indicator (Actueel / Sync)",
+        group: "3. Functies",
+        label: "Functie: Status-indicator (Actueel) in header",
         desc: "Toont de data-status badge in de bovenbalk.",
         icon: "ph-pulse"
     },
     {
         key: "canReceiveStrategyAlerts",
-        group: "Meldingen & Systeem",
-        label: "Header: Automatische Strategie Meldingen (Belletje)",
+        group: "3. Functies",
+        label: "Functie: Automatische Strategie Meldingen (Belletje)",
         desc: "Toont het notificatie-belletje rechtsboven voor koop- of verkoopsignalen.",
         icon: "ph-bell-ringing"
     },
     {
         key: "canViewScreener",
-        group: "Meldingen & Systeem",
-        label: "Beheertool: Aandelen Screener",
+        group: "3. Functies",
+        label: "Beheerfunctie: Aandelen Screener",
         desc: "Toegang tot de geavanceerde aandelen screener.",
         icon: "ph-funnel"
     },
     {
         key: "canViewFormulas",
-        group: "Meldingen & Systeem",
-        label: "Geheime DCF-Formules & Intrinsieke Waarde Berekening",
+        group: "3. Functies",
+        label: "Beheerfunctie: Geheime DCF-Formules & Intrinsieke Waarde",
         desc: "LET OP: Laat dit UIT voor normale rollen zodat intrinsieke waarde-formules beschermd blijven.",
         icon: "ph-lock-key"
     },
     {
         key: "canEditSystemData",
-        group: "Meldingen & Systeem",
-        label: "Systeemdata & SEC Berekeningen Beheren",
+        group: "3. Functies",
+        label: "Beheerfunctie: Systeemdata & SEC Berekeningen Beheren",
         desc: "Toegang tot SEC data-import, ruwe berekeningstabellen en systeeminstellingen.",
         icon: "ph-database"
     }
@@ -253,19 +340,23 @@ function Settings() {
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
 
-    // Globale app-instelling: master-schakelaar voor registreren & aanmelden
+    // Globale app-instelling: master-schakelaar voor registreren & aanmelden + Niveau 1 App-beschikbaarheid (appCatalog)
     const [allowPublicAccess, setAllowPublicAccess] = useState(false);
     const [savingPublicAccess, setSavingPublicAccess] = useState(false);
+    const [appCatalog, setAppCatalog] = useState(DEFAULT_APP_CATALOG_FALLBACK);
+    const [savingCatalog, setSavingCatalog] = useState(false);
+    const [rolesSubView, setRolesSubView] = useState("roles"); // 'catalog' | 'roles'
 
     // Gebruikers & Rollen states
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState(DEFAULT_FALLBACK_ROLES);
-    const [selectedRoleForEdit, setSelectedRoleForEdit] = useState("fiscus_beta");
+    const [selectedRoleForEdit, setSelectedRoleForEdit] = useState("free");
     const [roleDetailTab, setRoleDetailTab] = useState("privileges"); // 'eigenschappen' | 'privileges' | 'gebruikers'
     const [privilegeSearch, setPrivilegeSearch] = useState("");
     const [assignUserIdToRole, setAssignUserIdToRole] = useState("");
     const [roleEditName, setRoleEditName] = useState("");
     const [roleEditDesc, setRoleEditDesc] = useState("");
+    const [roleEditIsActive, setRoleEditIsActive] = useState(true);
     const [roleEditPerms, setRoleEditPerms] = useState(DEFAULT_FALLBACK_ROLES[0].permissions);
     const [savingRole, setSavingRole] = useState(false);
 
@@ -308,10 +399,48 @@ function Settings() {
             if (appSettingsRes?.data && typeof appSettingsRes.data.allowPublicAccess === "boolean") {
                 setAllowPublicAccess(appSettingsRes.data.allowPublicAccess);
             }
+            if (appSettingsRes?.data?.appCatalog) {
+                setAppCatalog({ ...DEFAULT_APP_CATALOG_FALLBACK, ...appSettingsRes.data.appCatalog });
+                localStorage.setItem("app_catalog", JSON.stringify({ ...DEFAULT_APP_CATALOG_FALLBACK, ...appSettingsRes.data.appCatalog }));
+            }
         } catch (err) {
             console.error("Fout bij ophalen gebruikers en rollen:", err);
         }
     }, []);
+
+    const handleSaveAppCatalog = async () => {
+        setSavingCatalog(true);
+        try {
+            const res = await http.put("/auth/app-settings", { appCatalog });
+            if (res.data?.appCatalog) {
+                const updatedCat = res.data.appCatalog;
+                setAppCatalog(updatedCat);
+                localStorage.setItem("app_catalog", JSON.stringify(updatedCat));
+                if (res.data?.pro_features) {
+                    localStorage.setItem("pro_features", JSON.stringify(res.data.pro_features));
+                }
+                // Werk ook actieve admin-preview rechten direct bij met het nieuwe overkoepelende masker
+                const currentPreviewRaw = localStorage.getItem("admin_preview_permissions");
+                if (currentPreviewRaw) {
+                    try {
+                        const p = JSON.parse(currentPreviewRaw);
+                        Object.keys(updatedCat).forEach((k) => {
+                            if (updatedCat[k] === false) p[k] = false;
+                        });
+                        localStorage.setItem("admin_preview_permissions", JSON.stringify(p));
+                    } catch {}
+                }
+                window.dispatchEvent(new Event("appCatalogUpdated"));
+                window.dispatchEvent(new Event("adminPreviewChanged"));
+            }
+            await fetchUsersAndRoles();
+            toast.success(res.data?.message || "App-beschikbaarheid opgeslagen!");
+        } catch (err) {
+            toast.error(err.response?.data?.message || "Kon app-beschikbaarheid niet opslaan.");
+        } finally {
+            setSavingCatalog(false);
+        }
+    };
 
     const handleTogglePublicAccess = async () => {
         const nextVal = !allowPublicAccess;
@@ -337,6 +466,7 @@ function Settings() {
         if (found) {
             setRoleEditName(found.role_name || "");
             setRoleEditDesc(found.description || "");
+            setRoleEditIsActive(found.is_active !== false);
             setRoleEditPerms({
                 ...DEFAULT_FALLBACK_ROLES[0].permissions,
                 ...(found.permissions || {})
@@ -364,9 +494,13 @@ function Settings() {
             return;
         }
         const roleObj = roles.find(r => r.role_key === roleKey) || DEFAULT_FALLBACK_ROLES[0];
+        const maskedPerms = { ...(roleObj.permissions || {}) };
+        Object.keys(appCatalog || {}).forEach((k) => {
+            if (appCatalog[k] === false) maskedPerms[k] = false;
+        });
         localStorage.setItem("admin_preview_role", roleObj.role_key);
         localStorage.setItem("admin_preview_role_name", roleObj.role_name);
-        localStorage.setItem("admin_preview_permissions", JSON.stringify(roleObj.permissions));
+        localStorage.setItem("admin_preview_permissions", JSON.stringify(maskedPerms));
         setPreviewRoleKey(roleObj.role_key);
         window.dispatchEvent(new Event("adminPreviewChanged"));
         toast.success(`Gebruikersweergave actief: je bekijkt de app nu als "${roleObj.role_name}"!`);
@@ -475,8 +609,13 @@ function Settings() {
             const res = await http.put(`/auth/roles/${selectedRoleForEdit}`, {
                 role_name: roleEditName,
                 description: roleEditDesc,
+                is_active: roleEditIsActive,
                 permissions: roleEditPerms
             });
+            if (res.data?.pro_features) {
+                localStorage.setItem("pro_features", JSON.stringify(res.data.pro_features));
+                window.dispatchEvent(new Event("appCatalogUpdated"));
+            }
             toast.success(res.data.message || "Rol en rechten opgeslagen!");
             await fetchUsersAndRoles();
             // Als deze rol momenteel in preview staat, werk de preview-rechten direct bij
@@ -1124,6 +1263,129 @@ function Settings() {
                     {/* TAB 2: ROLLEN & RECHTEN BEHEREN                           */}
                     {/* ========================================================= */}
                     {activeTab === "roles" && (
+                        <div className="space-y-4">
+                            {/* Schakelaar tussen Niveau 1 (App-beschikbaarheid) en Niveau 2 (Rollen & Privileges) */}
+                            <div className="bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setRolesSubView("catalog")}
+                                    className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+                                        rolesSubView === "catalog"
+                                            ? "bg-emerald-600 text-white shadow-xs"
+                                            : "text-slate-600 hover:bg-slate-100"
+                                    }`}
+                                >
+                                    <i className="ph-fill ph-globe-hemisphere-west text-base"></i>
+                                    <span>1. App-beschikbaarheid (Publiek vs. Enkel Admin)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setRolesSubView("roles")}
+                                    className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+                                        rolesSubView === "roles"
+                                            ? "bg-emerald-600 text-white shadow-xs"
+                                            : "text-slate-600 hover:bg-slate-100"
+                                    }`}
+                                >
+                                    <i className="ph-fill ph-shield-check text-base"></i>
+                                    <span>2. Rollen &amp; Privileges per Abonnement</span>
+                                </button>
+                            </div>
+
+                            {/* NIVEAU 1: APP-BESCHIKBAARHEID (WELKE TABBLADEN/DEELTABBLADEN/FUNCTIES MOGEN IN DE APP?) */}
+                            {rolesSubView === "catalog" && (
+                                <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-2xs space-y-5">
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                                        <div>
+                                            <h3 className="text-lg font-extrabold text-slate-900">
+                                                App-beschikbaarheid (Zichtbaar in de app vs. Enkel Admin)
+                                            </h3>
+                                            <p className="text-xs text-slate-500 mt-0.5">
+                                                Vink aan welke tabbladen, deeltabbladen en functies klaar zijn voor gebruikers. Alles wat <strong>uit</strong> staat blijft 100% zichtbaar voor jou als Admin, maar verdwijnt uit de rollen en uit de app voor alle andere gebruikers.
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={savingCatalog}
+                                            onClick={handleSaveAppCatalog}
+                                            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all shrink-0 disabled:opacity-50"
+                                        >
+                                            {savingCatalog ? "Opslaan..." : "Beschikbaarheid Opslaan"}
+                                        </button>
+                                    </div>
+
+                                    <div className="space-y-3">
+                                        {PRIVILEGE_TREE.map(tab => {
+                                            const tabEnabled = Boolean(appCatalog[tab.key]);
+                                            return (
+                                                <div key={tab.key} className={`rounded-2xl border overflow-hidden ${tabEnabled ? "border-emerald-200 bg-white" : "border-slate-200 bg-slate-50/70"}`}>
+                                                    <label className="flex items-center justify-between p-3.5 cursor-pointer hover:bg-slate-50/80">
+                                                        <div className="flex items-start gap-3">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={tabEnabled}
+                                                                onChange={() => setAppCatalog(prev => ({ ...prev, [tab.key]: !prev[tab.key] }))}
+                                                                className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300"
+                                                            />
+                                                            <div>
+                                                                <div className="text-sm font-extrabold text-slate-900 flex items-center gap-2 flex-wrap">
+                                                                    <i className={`ph-fill ${tab.icon} text-base ${tabEnabled ? "text-emerald-600" : "text-slate-400"}`}></i>
+                                                                    <span>{tab.label}</span>
+                                                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${tabEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-200 text-slate-600"}`}>
+                                                                        {tabEnabled ? "In de app" : "Enkel Admin"}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="text-xs text-slate-500 mt-0.5">{tab.desc}</div>
+                                                            </div>
+                                                        </div>
+                                                    </label>
+
+                                                    {tab.children.length > 0 && (
+                                                        <div className="pl-8 pr-3.5 pb-3 pt-1 space-y-1.5 border-t border-slate-100 bg-slate-50/40">
+                                                            {tab.children.map(child => {
+                                                                const childEnabled = Boolean(appCatalog[child.key]);
+                                                                return (
+                                                                    <label
+                                                                        key={child.key}
+                                                                        className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                                                                            childEnabled ? "bg-white border-slate-200" : "bg-slate-100/60 border-transparent"
+                                                                        }`}
+                                                                    >
+                                                                        <div className="flex items-start gap-2.5">
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={childEnabled}
+                                                                                onChange={() => setAppCatalog(prev => ({ ...prev, [child.key]: !prev[child.key] }))}
+                                                                                className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300"
+                                                                            />
+                                                                            <div>
+                                                                                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                                                                                    <i className={`ph-fill ${child.icon} text-sm ${childEnabled ? "text-emerald-600" : "text-slate-400"}`}></i>
+                                                                                    <span>{child.label}</span>
+                                                                                    <span className="text-[9px] uppercase font-extrabold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
+                                                                                        {child.type === "subtab" ? "Deeltab" : "Functie"}
+                                                                                    </span>
+                                                                                </div>
+                                                                                <div className="text-[11px] text-slate-500">{child.desc}</div>
+                                                                            </div>
+                                                                        </div>
+                                                                        <span className={`text-[10px] font-bold shrink-0 ${childEnabled ? "text-emerald-700" : "text-slate-400"}`}>
+                                                                            {childEnabled ? "In de app" : "Enkel Admin"}
+                                                                        </span>
+                                                                    </label>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* NIVEAU 2: ROLLEN & PRIVILEGES (TOONT ENKEL ONDERDELEN DIE IN NIVEAU 1 AAN STAAN!) */}
+                            {rolesSubView === "roles" && (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                             {/* Linkerkolom: Lijst van rollen + Nieuwe Rol knop */}
                             <div className="bg-white p-5 rounded-2xl shadow-2xs border border-gray-200/90 space-y-4">
@@ -1152,20 +1414,28 @@ function Settings() {
                                 <div className="space-y-2">
                                     {roles.map(role => {
                                         const isSelected = selectedRoleForEdit === role.role_key;
+                                        const isRoleInactive = role.is_active === false;
                                         return (
                                             <div
                                                 key={role.role_key}
                                                 onClick={() => setSelectedRoleForEdit(role.role_key)}
                                                 className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
                                                     isSelected
-                                                        ? "border-blue-600 bg-blue-50/60 ring-2 ring-blue-500/20"
+                                                        ? "border-emerald-600 bg-emerald-50/50 ring-2 ring-emerald-500/20"
                                                         : "border-gray-200 hover:border-gray-300 bg-white"
-                                                }`}
+                                                } ${isRoleInactive ? "opacity-75" : ""}`}
                                             >
                                                 <div className="flex items-center justify-between gap-2">
-                                                    <span className="font-black text-xs sm:text-sm text-gray-900">
-                                                        {role.role_name}
-                                                    </span>
+                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                        <span className="font-black text-xs sm:text-sm text-gray-900">
+                                                            {role.role_name}
+                                                        </span>
+                                                        {isRoleInactive && (
+                                                            <span className="text-[9px] font-extrabold uppercase bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded-full">
+                                                                Non-actief
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     <span className="text-[10px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full shrink-0">
                                                         {role.user_count || 0} gebruiker(s)
                                                     </span>
@@ -1291,6 +1561,44 @@ function Settings() {
                                                 <div className="text-xs text-gray-500 bg-gray-50 p-3 rounded-xl border border-gray-200">
                                                     <strong>Systeem-sleutel:</strong> <code className="font-mono text-gray-800">{activeRoleObj.role_key}</code>
                                                 </div>
+
+                                                {/* Actief / Non-actief schakelaar voor abonnementsrollen zoals Premium */}
+                                                {activeRoleObj.role_key !== "admin" && activeRoleObj.role_key !== "free" && (
+                                                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex items-center justify-between gap-4">
+                                                        <div>
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-xs font-extrabold text-slate-900">
+                                                                    Status van deze rol
+                                                                </span>
+                                                                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                                                                    roleEditIsActive
+                                                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                                                        : "bg-slate-200 text-slate-600 border-slate-300"
+                                                                }`}>
+                                                                    {roleEditIsActive ? "Actief" : "Non-actief"}
+                                                                </span>
+                                                            </div>
+                                                            <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                                                                Zet deze rol op <strong>Non-actief</strong> zolang dit abonnement nog niet bestaat (bv. tijdens de gratis bèta). Gratis gebruikers zien dan géén vergrendelde PRO-slotjes of PRO-deeltabs meer voor deze rol.
+                                                            </p>
+                                                        </div>
+                                                        <button
+                                                            type="button"
+                                                            role="switch"
+                                                            aria-checked={roleEditIsActive}
+                                                            onClick={() => setRoleEditIsActive(prev => !prev)}
+                                                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                                                roleEditIsActive ? "bg-emerald-600" : "bg-slate-300"
+                                                            }`}
+                                                        >
+                                                            <span
+                                                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                                                    roleEditIsActive ? "translate-x-5" : "translate-x-0"
+                                                                }`}
+                                                            />
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </div>
                                         )}
 
@@ -1336,60 +1644,93 @@ function Settings() {
                                                     )}
                                                 </div>
 
-                                                {["Hoofdmodules", "Portfolio Tabbladen & Koppelingen", "Meldingen & Systeem"].map(groupName => {
-                                                    const groupItems = PERMISSION_ITEMS.filter(item =>
-                                                        item.group === groupName &&
+                                                {/* Hiërarchische Privileges-boom: toont enkel onderdelen die in Stap 1 (App-beschikbaarheid) aan staan! */}
+                                                {PRIVILEGE_TREE.filter(tab => activeRoleObj.role_key === "admin" || appCatalog[tab.key]).map(tab => {
+                                                    const visibleChildren = tab.children.filter(child =>
+                                                        (activeRoleObj.role_key === "admin" || appCatalog[child.key]) &&
                                                         (!privilegeSearch.trim() ||
-                                                            item.label.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
-                                                            item.desc.toLowerCase().includes(privilegeSearch.toLowerCase()))
+                                                            child.label.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
+                                                            child.desc.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
+                                                            tab.label.toLowerCase().includes(privilegeSearch.toLowerCase()))
                                                     );
-                                                    if (groupItems.length === 0) return null;
+                                                    const tabMatches = !privilegeSearch.trim() ||
+                                                        tab.label.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
+                                                        tab.desc.toLowerCase().includes(privilegeSearch.toLowerCase()) ||
+                                                        visibleChildren.length > 0;
+                                                    if (!tabMatches) return null;
+
+                                                    const tabChecked = activeRoleObj.role_key === "admin" ? true : !!roleEditPerms[tab.key];
                                                     return (
-                                                        <div key={groupName} className="space-y-1.5">
-                                                            <div className="text-[11px] font-black uppercase tracking-wider text-gray-400 px-1">
-                                                                {groupName}
-                                                            </div>
-                                                            <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
-                                                                {groupItems.map((item) => {
-                                                                    const checked = activeRoleObj.role_key === "admin" ? true : !!roleEditPerms[item.key];
-                                                                    const isSensitive = item.key === "canViewFormulas" || item.key === "canEditSystemData";
-                                                                    return (
-                                                                        <label
-                                                                            key={item.key}
-                                                                            className={`flex items-center justify-between p-3 cursor-pointer transition-colors ${
-                                                                                checked ? (isSensitive ? "bg-amber-50/50" : "bg-white") : "bg-gray-50/60"
-                                                                            } hover:bg-slate-50`}
-                                                                        >
-                                                                            <div className="flex items-start gap-3 pr-4">
-                                                                                <input
-                                                                                    type="checkbox"
-                                                                                    disabled={activeRoleObj.role_key === "admin"}
-                                                                                    checked={checked}
-                                                                                    onChange={() =>
-                                                                                        setRoleEditPerms(prev => ({
-                                                                                            ...prev,
-                                                                                            [item.key]: !prev[item.key]
-                                                                                        }))
-                                                                                    }
-                                                                                    className="w-4 h-4 mt-0.5 text-blue-600 rounded border-gray-300 focus:ring-blue-500 shrink-0"
-                                                                                />
-                                                                                <div>
-                                                                                    <div className="text-xs font-bold text-gray-900 flex items-center gap-1.5 flex-wrap">
-                                                                                        <i className={`ph-fill ${item.icon} text-sm ${checked ? "text-blue-600" : "text-gray-400"}`}></i>
-                                                                                        <span>{item.label}</span>
-                                                                                        {item.key === "canViewFormulas" && !checked && (
-                                                                                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold">
-                                                                                                🔒 Beschermd
+                                                        <div key={tab.key} className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                                                            {/* Hoofdtabblad */}
+                                                            <label className={`flex items-center justify-between p-3 cursor-pointer ${tabChecked ? "bg-emerald-50/40" : "bg-slate-50/70"} hover:bg-slate-50`}>
+                                                                <div className="flex items-start gap-3 pr-3">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        disabled={activeRoleObj.role_key === "admin"}
+                                                                        checked={tabChecked}
+                                                                        onChange={() =>
+                                                                            setRoleEditPerms(prev => ({
+                                                                                ...prev,
+                                                                                [tab.key]: !prev[tab.key]
+                                                                            }))
+                                                                        }
+                                                                        className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 shrink-0"
+                                                                    />
+                                                                    <div>
+                                                                        <div className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                                                            <i className={`ph-fill ${tab.icon} text-base ${tabChecked ? "text-emerald-600" : "text-slate-400"}`}></i>
+                                                                            <span>{tab.label}</span>
+                                                                            <span className="text-[9px] uppercase font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                                                                Hoofdtab
+                                                                            </span>
+                                                                        </div>
+                                                                        <div className="text-[11px] text-slate-500">{tab.desc}</div>
+                                                                    </div>
+                                                                </div>
+                                                            </label>
+
+                                                            {/* Deeltabbladen & Functies direct ingesprongen onder dit Hoofdtabblad */}
+                                                            {visibleChildren.length > 0 && (
+                                                                <div className="pl-8 pr-3 py-2 space-y-1 border-t border-slate-100 bg-slate-50/40">
+                                                                    {visibleChildren.map(child => {
+                                                                        const childChecked = activeRoleObj.role_key === "admin" ? true : !!roleEditPerms[child.key];
+                                                                        return (
+                                                                            <label
+                                                                                key={child.key}
+                                                                                className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer transition-colors ${
+                                                                                    childChecked ? "bg-white border border-slate-200/80" : "hover:bg-white/60"
+                                                                                }`}
+                                                                            >
+                                                                                <div className="flex items-start gap-2.5 pr-3">
+                                                                                    <input
+                                                                                        type="checkbox"
+                                                                                        disabled={activeRoleObj.role_key === "admin"}
+                                                                                        checked={childChecked}
+                                                                                        onChange={() =>
+                                                                                            setRoleEditPerms(prev => ({
+                                                                                                ...prev,
+                                                                                                [child.key]: !prev[child.key]
+                                                                                            }))
+                                                                                        }
+                                                                                        className="w-4 h-4 mt-0.5 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 shrink-0"
+                                                                                    />
+                                                                                    <div>
+                                                                                        <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                                                                                            <i className={`ph-fill ${child.icon} text-sm ${childChecked ? "text-emerald-600" : "text-slate-400"}`}></i>
+                                                                                            <span>{child.label}</span>
+                                                                                            <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
+                                                                                                {child.type === "subtab" ? "Deeltab" : "Functie"}
                                                                                             </span>
-                                                                                        )}
+                                                                                        </div>
+                                                                                        <div className="text-[11px] text-slate-500 leading-snug">{child.desc}</div>
                                                                                     </div>
-                                                                                    <div className="text-[11px] text-gray-500 leading-snug">{item.desc}</div>
                                                                                 </div>
-                                                                            </div>
-                                                                        </label>
-                                                                    );
-                                                                })}
-                                                            </div>
+                                                                            </label>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            )}
                                                         </div>
                                                     );
                                                 })}
@@ -1478,7 +1819,7 @@ function Settings() {
                                                 <button
                                                     type="submit"
                                                     disabled={savingRole}
-                                                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                                                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
                                                 >
                                                     <i className="ph-bold ph-floppy-disk"></i>
                                                     <span>{savingRole ? "Opslaan..." : `Wijzigingen voor "${roleEditName}" Opslaan`}</span>
@@ -1488,6 +1829,8 @@ function Settings() {
                                     </form>
                                 )}
                             </div>
+                        </div>
+                            )}
                         </div>
                     )}
 

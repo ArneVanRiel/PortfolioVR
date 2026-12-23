@@ -5,35 +5,35 @@ import http from '../../../http-common';
 import toast from 'react-hot-toast';
 
 const CAT_COLORS = {
-  'Funds': { bg: '#3699FF', text: 'text-blue-500', border: 'border-blue-500' },
-  'Stocks': { bg: '#1BC5BD', text: 'text-teal-500', border: 'border-teal-500' },
-  'Stock': { bg: '#1BC5BD', text: 'text-teal-500', border: 'border-teal-500' },
-  'Cash': { bg: '#8950FC', text: 'text-purple-500', border: 'border-purple-500' },
-  'Commodities': { bg: '#8B5CF6', text: 'text-indigo-500', border: 'border-indigo-500' },
-  'Financials': { bg: '#10B981', text: 'text-emerald-500', border: 'border-emerald-500' },
-  'Etfs': { bg: '#F59E0B', text: 'text-amber-500', border: 'border-amber-500' },
-  'Etf': { bg: '#F59E0B', text: 'text-amber-500', border: 'border-amber-500' },
-  'Crypto': { bg: '#EF4444', text: 'text-rose-500', border: 'border-rose-500' },
-  'Etoro': { bg: '#10B981', text: 'text-emerald-600', border: 'border-emerald-500' },
-  'Degiro': { bg: '#2563EB', text: 'text-blue-600', border: 'border-blue-500' },
-  'Bolero': { bg: '#F59E0B', text: 'text-amber-600', border: 'border-amber-500' },
-  'Saxo': { bg: '#8B5CF6', text: 'text-purple-600', border: 'border-purple-500' },
-  'Technologie': { bg: '#3B82F6', text: 'text-blue-500', border: 'border-blue-500' },
-  'Financiële Diensten': { bg: '#10B981', text: 'text-emerald-500', border: 'border-emerald-500' },
-  'Consumentengoederen': { bg: '#F59E0B', text: 'text-amber-500', border: 'border-amber-500' },
-  'Gezondheidszorg': { bg: '#F43F5E', text: 'text-rose-500', border: 'border-rose-500' },
-  'Communicatie & Media': { bg: '#8B5CF6', text: 'text-purple-500', border: 'border-purple-500' },
-  'Indexfondsen & ETFs': { bg: '#6366F1', text: 'text-indigo-500', border: 'border-indigo-500' },
-  'Grondstoffen': { bg: '#F97316', text: 'text-orange-500', border: 'border-orange-500' },
-  'EUR': { bg: '#2563EB', text: 'text-blue-600', border: 'border-blue-500' },
-  'USD': { bg: '#10B981', text: 'text-emerald-600', border: 'border-emerald-500' },
-  'GBP': { bg: '#8B5CF6', text: 'text-purple-600', border: 'border-purple-500' },
+  'Funds': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'Stocks': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'Stock': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'Cash': { bg: '#64748B', text: 'text-slate-500', border: 'border-slate-400' },
+  'Commodities': { bg: '#D97706', text: 'text-amber-600', border: 'border-amber-500' },
+  'Financials': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
+  'Etfs': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
+  'Etf': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
+  'Crypto': { bg: '#E11D48', text: 'text-rose-600', border: 'border-rose-500' },
+  'Etoro': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'Degiro': { bg: '#0F172A', text: 'text-slate-900', border: 'border-slate-800' },
+  'Bolero': { bg: '#D97706', text: 'text-amber-600', border: 'border-amber-500' },
+  'Saxo': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
+  'Technologie': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'Financiële Diensten': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
+  'Consumentengoederen': { bg: '#D97706', text: 'text-amber-600', border: 'border-amber-500' },
+  'Gezondheidszorg': { bg: '#E11D48', text: 'text-rose-600', border: 'border-rose-500' },
+  'Communicatie & Media': { bg: '#334155', text: 'text-slate-700', border: 'border-slate-600' },
+  'Indexfondsen & ETFs': { bg: '#047857', text: 'text-emerald-700', border: 'border-emerald-600' },
+  'Grondstoffen': { bg: '#B45309', text: 'text-amber-700', border: 'border-amber-600' },
+  'EUR': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
+  'USD': { bg: '#0F172A', text: 'text-slate-900', border: 'border-slate-800' },
+  'GBP': { bg: '#0D9488', text: 'text-teal-600', border: 'border-teal-500' },
 };
 
 const HOLDING_PALETTE = [
-  '#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899',
-  '#06B6D4', '#14B8A6', '#F97316', '#6366F1', '#84CC16',
-  '#A855F7', '#0EA5E9', '#22C55E', '#EAB308', '#64748B'
+  '#059669', '#0D9488', '#334155', '#D97706', '#0284C7',
+  '#10B981', '#14B8A6', '#475569', '#F59E0B', '#0EA5E9',
+  '#047857', '#0F766E', '#64748B', '#E11D48', '#94A3B8'
 ];
 
 const getCatColor = (catName, idx = 0) => {
@@ -606,9 +606,11 @@ const OverviewTab = ({
         datasets: [{
           data,
           backgroundColor: colors,
-          borderWidth: 2,
+          borderWidth: 3,
           borderColor: '#ffffff',
-          hoverOffset: 14
+          borderRadius: 6,
+          spacing: 2,
+          hoverOffset: 10
         }]
       };
     }
@@ -626,9 +628,11 @@ const OverviewTab = ({
       datasets: [{
         data: activeSlices.map(c => c.value),
         backgroundColor: activeSlices.map(c => c.color),
-        borderWidth: 2,
+        borderWidth: 3,
         borderColor: '#ffffff',
-        hoverOffset: 14
+        borderRadius: 6,
+        spacing: 2,
+        hoverOffset: 10
       }]
     };
   }, [groupedAllocationData, selectedGroups, donutGroupBy, isCashSelected, effectiveDisplayedHoldings, effectiveCash]);
@@ -636,13 +640,15 @@ const OverviewTab = ({
   const doughnutOptions = useMemo(() => ({
     responsive: true,
     maintainAspectRatio: false,
-    cutout: '70%',
+    cutout: '76%',
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: 'rgba(17, 24, 39, 0.95)',
-        padding: 10,
-        cornerRadius: 8,
+        backgroundColor: '#0F172A',
+        padding: 12,
+        cornerRadius: 12,
+        titleFont: { family: 'Plus Jakarta Sans, sans-serif', size: 12, weight: 'bold' },
+        bodyFont: { family: 'Plus Jakarta Sans, sans-serif', size: 12 },
         callbacks: {
           label: (ctx) => ` ${ctx.label}: ${formatCurrency(ctx.raw)}`
         }
@@ -732,18 +738,18 @@ const OverviewTab = ({
           align === 'right' ? 'text-right' : 'text-left'
         } ${
           isSorted
-            ? 'font-black text-blue-600 bg-blue-50/90 border-b-2 border-blue-600'
-            : 'font-bold text-gray-500 hover:text-gray-900 hover:bg-gray-100/60'
+            ? 'font-extrabold text-emerald-700 bg-emerald-50/80 border-b-2 border-emerald-600'
+            : 'font-bold text-slate-500 hover:text-slate-900 hover:bg-slate-100/60'
         }`}
       >
         <div className={`flex items-center gap-1.5 ${align === 'right' ? 'justify-end' : 'justify-start'}`}>
           <span>{label}</span>
           {isSorted ? (
-            <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-blue-600 text-white text-[10px] font-black shadow-2xs">
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-emerald-600 text-white text-[10px] font-black shadow-2xs">
               {isAsc ? '▲' : '▼'}
             </span>
           ) : (
-            <span className="text-gray-300 opacity-40 text-[10px]">↕</span>
+            <span className="text-slate-300 opacity-40 text-[10px]">↕</span>
           )}
         </div>
       </th>
@@ -788,7 +794,7 @@ const OverviewTab = ({
                   <span>{grp.icon}</span>
                   <span>{grp.label}</span>
                   {isActive && selectedGroups.length > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-blue-500 text-white font-black">
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-500 text-white font-black">
                       {selectedGroups.length}
                     </span>
                   )}
@@ -855,10 +861,10 @@ const OverviewTab = ({
               <button
                 type="button"
                 onClick={jumpToLive}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-2xs flex items-center gap-1.5 border ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 border ${
                   isViewingHistoricalDate
-                    ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-700'
-                    : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
                 }`}
                 title="Reset naar vandaag (Live weergave)"
               >
@@ -872,7 +878,7 @@ const OverviewTab = ({
                   min={timeline[0]?.date || ''}
                   max={timeline[timeline.length - 1]?.date || ''}
                   onChange={(e) => jumpToExactDate(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-gray-300 rounded-xl text-xs font-bold text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none"
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
                   title="Kies elke gewenste kalenderdag"
                 />
               )}
@@ -920,9 +926,9 @@ const OverviewTab = ({
 
           {/* Slider input over de hele breedte */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-gray-500">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 tabular-nums">
               <span>{timeline[0]?.date || 'Eerste transactie'}</span>
-              <span className="font-black text-indigo-950 bg-indigo-50/80 px-2 py-0.5 rounded border border-indigo-200 text-xs">
+              <span className="font-extrabold text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 text-xs">
                 📅 Geselecteerde datum: {activeTimeMachinePoint?.date || 'Vandaag'}
               </span>
               <span>Heden ({timeline[timeline.length - 1]?.date})</span>
@@ -934,7 +940,7 @@ const OverviewTab = ({
               max={Math.max(0, timeline.length - 1)}
               value={typeof timelineSliderIdx === 'number' ? timelineSliderIdx : Math.max(0, timeline.length - 1)}
               onChange={(e) => setTimelineSliderIdx && setTimelineSliderIdx(Number(e.target.value))}
-              className="w-full h-2.5 bg-indigo-100 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+              className="w-full h-2.5 bg-emerald-100 rounded-lg appearance-none cursor-pointer accent-emerald-600"
             />
           </div>
 
@@ -1002,8 +1008,8 @@ const OverviewTab = ({
             <button
               type="button"
               onClick={jumpToLive}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-black ${
-                isViewingHistoricalDate ? 'bg-blue-600 text-white' : 'bg-emerald-100 text-emerald-900'
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                isViewingHistoricalDate ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
               }`}
             >
               {isViewingHistoricalDate ? '↺ Live' : '✓ Live'}
@@ -1040,7 +1046,7 @@ const OverviewTab = ({
             max={Math.max(0, timeline.length - 1)}
             value={typeof timelineSliderIdx === 'number' ? timelineSliderIdx : Math.max(0, timeline.length - 1)}
             onChange={(e) => setTimelineSliderIdx && setTimelineSliderIdx(Number(e.target.value))}
-            className="w-full h-2 bg-indigo-100 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+            className="w-full h-2 bg-emerald-100 rounded-lg appearance-none cursor-pointer accent-emerald-600"
           />
         </div>
 
@@ -1086,7 +1092,7 @@ const OverviewTab = ({
             <button
               type="button"
               onClick={() => setSelectedGroups([])}
-              className="text-xs font-bold text-blue-600 hover:underline"
+              className="text-xs font-bold text-emerald-700 hover:underline"
             >
               Wis selectie ({selectedGroups.length})
             </button>
@@ -1126,8 +1132,8 @@ const OverviewTab = ({
                 onClick={() => toggleGroupSelection(item.key || item.name)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-extrabold transition-all ${
                   isSelected
-                    ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
-                    : 'bg-gray-50 hover:bg-gray-100 text-gray-800 border-gray-200'
+                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
                 }`}
               >
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
@@ -1154,12 +1160,12 @@ const OverviewTab = ({
                 </span>
               </h3>
               {selectedGroups.length > 0 && (
-                <span className="text-[11px] font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200">
+                <span className="text-[11px] font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200">
                   {selectedGroups.length} geselecteerd
                 </span>
               )}
             </div>
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-slate-400">
               {selectedGroups.length > 0
                 ? 'Geselecteerde schijven lichten op. Niet-geselecteerde zijn gedimd.'
                 : 'Vink groepen aan in de lijst hiernaast om schijven op te lichten.'}
@@ -1168,15 +1174,15 @@ const OverviewTab = ({
 
           <div className="flex-grow relative min-h-0 flex items-center justify-center mt-2">
             {loading ? (
-              <div className="w-20 h-20 rounded-full border-4 border-gray-100 border-t-blue-500 animate-spin"></div>
+              <div className="w-20 h-20 rounded-full border-4 border-slate-100 border-t-emerald-600 animate-spin"></div>
             ) : groupedAllocationData.length > 0 ? (
               <div className="w-full h-full relative">
                 <Doughnut data={doughnutData} options={doughnutOptions} />
                 <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                     Totale Waarde (incl. Cash)
                   </span>
-                  <span className="text-xl font-black text-gray-900 tracking-tight privacy-blur">
+                  <span className="text-xl font-extrabold text-slate-900 tracking-tight tabular-nums privacy-blur">
                     {formatCurrency(totalPortfolioValue)}
                   </span>
                   {Number(effectiveCash || 0) > 0 && (
@@ -1196,15 +1202,15 @@ const OverviewTab = ({
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 lg:col-span-2 overflow-hidden flex flex-col justify-between h-[410px]">
           <div className="flex items-center justify-between pb-3 border-b border-gray-100 mb-2">
             <div>
-              <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+              <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                 <span>Verdeling per {groupLabelsMap[donutGroupBy]}</span>
                 {selectedGroups.length > 0 && (
-                  <span className="text-xs font-black text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                  <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                     {selectedGroups.length} gefilterd
                   </span>
                 )}
               </h4>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-slate-500">
                 Vink een of meerdere groepen aan om ze op te lichten in de donut en de holdingstabel hieronder te filteren.
               </p>
             </div>
@@ -1212,7 +1218,7 @@ const OverviewTab = ({
               <button
                 type="button"
                 onClick={() => setSelectedGroups([])}
-                className="px-2.5 py-1 text-xs font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
+                className="px-2.5 py-1 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors"
               >
                 Wis selectie
               </button>
@@ -1251,8 +1257,8 @@ const OverviewTab = ({
                       <tr
                         key={cat.key || cat.name}
                         onClick={() => toggleGroupSelection(cat.key || cat.name)}
-                        className={`transition-colors border-b border-gray-100 last:border-0 cursor-pointer ${
-                          isChecked ? 'bg-blue-50/70 hover:bg-blue-50' : 'hover:bg-gray-50/70'
+                        className={`transition-colors border-b border-slate-100 last:border-0 cursor-pointer ${
+                          isChecked ? 'bg-emerald-50/70 hover:bg-emerald-50' : 'hover:bg-slate-50/70'
                         }`}
                       >
                         <td className="py-2.5">
@@ -1263,7 +1269,7 @@ const OverviewTab = ({
                                 type="checkbox"
                                 checked={isChecked}
                                 onChange={() => {}} // afgehandeld door onClick van rij
-                                className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer pointer-events-none"
+                                className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 cursor-pointer pointer-events-none"
                               />
                             </div>
 
@@ -1282,14 +1288,14 @@ const OverviewTab = ({
                             </div>
 
                             <div className="min-w-0">
-                              <span className={`text-xs font-bold block truncate ${isChecked ? 'text-blue-900 font-black' : 'text-gray-900'}`}>
+                              <span className={`text-xs font-bold block truncate ${isChecked ? 'text-emerald-900 font-extrabold' : 'text-slate-900'}`}>
                                 {cat.name}
                               </span>
-                              {/* Blauwe onderlijn bij selectie */}
+                              {/* Smaragd onderlijn bij selectie */}
                               {isChecked ? (
-                                <div className="h-0.5 w-14 bg-blue-500 rounded-full mt-0.5"></div>
+                                <div className="h-0.5 w-14 bg-emerald-600 rounded-full mt-0.5"></div>
                               ) : (
-                                <span className="text-[11px] font-medium text-gray-400 block truncate">
+                                <span className="text-[11px] font-medium text-slate-400 block truncate">
                                   {cat.subtitle || `${cat.count} posities`}
                                 </span>
                               )}
@@ -1297,31 +1303,31 @@ const OverviewTab = ({
                           </div>
                         </td>
 
-                        <td className="py-2.5 text-right">
-                          <span className="text-xs font-bold text-gray-900 block privacy-blur">{formatCurrency(cat.value)}</span>
-                          <span className="text-[11px] font-medium text-gray-400 block privacy-blur">{formatCurrency(cat.invested)}</span>
+                        <td className="py-2.5 text-right tabular-nums">
+                          <span className="text-xs font-bold text-slate-900 block privacy-blur">{formatCurrency(cat.value)}</span>
+                          <span className="text-[11px] font-medium text-slate-400 block privacy-blur">{formatCurrency(cat.invested)}</span>
                         </td>
 
-                        <td className="py-2.5 text-right">
+                        <td className="py-2.5 text-right tabular-nums">
                           {cat.isCash ? (
-                            <span className="text-xs font-bold text-gray-400 block">—</span>
+                            <span className="text-xs font-bold text-slate-400 block">—</span>
                           ) : (
                             <>
-                              <span className={`text-xs font-bold block privacy-blur ${profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                              <span className={`text-xs font-bold block privacy-blur ${profit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                                 {profit >= 0 ? '+' : ''}{formatCurrency(profit)}
                               </span>
-                              <span className={`text-[10px] font-bold ${profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                              <span className={`text-[10px] font-bold ${profit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                                 {profit >= 0 ? '▲' : '▼'} {Math.abs(profitPercent).toFixed(1)}%
                               </span>
                             </>
                           )}
                         </td>
 
-                        <td className="py-2.5 text-right">
-                          <span className={`text-xs font-bold block ${isChecked ? 'text-blue-700 font-black' : 'text-gray-900'}`}>
+                        <td className="py-2.5 text-right tabular-nums">
+                          <span className={`text-xs font-bold block ${isChecked ? 'text-emerald-700 font-extrabold' : 'text-slate-900'}`}>
                             {cat.percentage.toFixed(2)}%
                           </span>
-                          <span className="text-[10px] font-medium text-gray-400 block">
+                          <span className="text-[10px] font-medium text-slate-400 block">
                             {cat.investedPercentage.toFixed(1)}% v. inleg
                           </span>
                         </td>
@@ -1423,7 +1429,7 @@ const OverviewTab = ({
 
             {/* Actieve Filter Badge als er via de verdeling gefilterd wordt */}
             {selectedGroups.length > 0 && (
-              <span className="bg-blue-50 text-blue-700 border border-blue-200 text-xs font-black px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-2xs">
+              <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold px-2.5 py-1 rounded-full flex items-center gap-1.5 shadow-2xs">
                 <span>🎯 Gefilterd op {groupLabelsMap[donutGroupBy]}: {selectedGroups.map(g => {
                   const found = groupedAllocationData.find(x => (x.key || x.name) === g);
                   return found ? (found.shortLabel || found.name) : g;
@@ -1441,24 +1447,24 @@ const OverviewTab = ({
           </div>
 
           {/* PERMANENTE VERMOGENSSAMENVATTING IN DEZE SECTIE: Enkel getallen van Belegd, Cash & Totaal van huidige selectie */}
-          <div className="flex items-center gap-4 sm:gap-6 bg-slate-50 px-4 py-2 rounded-xl border border-gray-200/80 shrink-0 self-start md:self-auto">
+          <div className="flex items-center gap-4 sm:gap-6 bg-[#F7F8FA] px-4 py-2 rounded-xl border border-slate-200/80 shrink-0 self-start md:self-auto tabular-nums">
             <div>
-              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">Belegd</span>
-              <span className="text-xs sm:text-sm font-black text-gray-900 privacy-blur block leading-tight">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Belegd</span>
+              <span className="text-xs sm:text-sm font-extrabold text-slate-900 privacy-blur block leading-tight">
                 {formatCurrency(selectionSummary.belegd)}
               </span>
             </div>
-            <div className="h-6 w-px bg-gray-200"></div>
+            <div className="h-6 w-px bg-slate-200"></div>
             <div>
-              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">Cash</span>
-              <span className="text-xs sm:text-sm font-black text-purple-600 privacy-blur block leading-tight">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Cash</span>
+              <span className="text-xs sm:text-sm font-extrabold text-slate-700 privacy-blur block leading-tight">
                 {formatCurrency(selectionSummary.cash)}
               </span>
             </div>
-            <div className="h-6 w-px bg-gray-200"></div>
+            <div className="h-6 w-px bg-slate-200"></div>
             <div>
-              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block">Totaal</span>
-              <span className="text-xs sm:text-sm font-black text-emerald-600 privacy-blur block leading-tight">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Totaal</span>
+              <span className="text-xs sm:text-sm font-extrabold text-emerald-600 privacy-blur block leading-tight">
                 {formatCurrency(selectionSummary.totaal)}
               </span>
             </div>
@@ -1469,7 +1475,7 @@ const OverviewTab = ({
             <select
               value={mobileSortOption}
               onChange={(e) => setMobileSortOption(e.target.value)}
-              className="sm:hidden text-xs font-extrabold bg-gray-100 border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-700"
+              className="sm:hidden text-xs font-extrabold bg-[#F7F8FA] border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-700"
             >
               <option value="pl_desc">Hoogste P/L ▼</option>
               <option value="pl_asc">Laagste P/L ▲</option>
@@ -1479,13 +1485,13 @@ const OverviewTab = ({
 
             {/* Zoekbalk */}
             <div className="relative">
-              <i className="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+              <i className="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
               <input
                 type="text"
                 placeholder="Zoek holding..."
                 value={holdingsSearch || ''}
                 onChange={(e) => setHoldingsSearch && setHoldingsSearch(e.target.value)}
-                className="pl-8 pr-3 py-1.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all w-36 sm:w-44"
+                className="pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all w-36 sm:w-44"
               />
             </div>
           </div>
@@ -1534,7 +1540,7 @@ const OverviewTab = ({
                     <tr
                       key={holding.ticker}
                       onClick={() => setSelectedHoldingForModal(holding)}
-                      className="hover:bg-blue-50/40 transition-colors cursor-pointer"
+                      className="hover:bg-emerald-50/40 transition-colors cursor-pointer"
                     >
                       {/* Ticker & Naam */}
                       <td className="px-4 py-3">
@@ -1585,51 +1591,51 @@ const OverviewTab = ({
                         </div>
                       </td>
 
-                      <td className="px-4 py-3 text-right text-sm font-semibold text-gray-800 privacy-blur">
+                      <td className="px-4 py-3 text-right text-sm font-semibold text-slate-800 tabular-nums privacy-blur">
                         {parseFloat(Number(holding.quantity || 0).toFixed(4))}
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-bold text-gray-900 block privacy-blur">{formatCurrency(holding.total_invested)}</span>
-                        <span className="text-xs font-medium text-gray-400 block privacy-blur">{formatCurrency(holding.average_price)}</span>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.total_invested)}</span>
+                        <span className="text-xs font-medium text-slate-400 block privacy-blur">{formatCurrency(holding.average_price)}</span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-bold text-gray-900 block privacy-blur">{formatCurrency(holding.value)}</span>
-                        <span className="text-xs font-medium text-gray-400 block privacy-blur">{formatCurrency(holding.price)}</span>
+                      <td className="px-4 py-3 text-right tabular-nums">
+                        <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.value)}</span>
+                        <span className="text-xs font-medium text-slate-400 block privacy-blur">{formatCurrency(holding.price)}</span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-bold text-gray-900 block privacy-blur">{formatCurrency(holding.cumulative_dividends || 0)}</span>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.cumulative_dividends || 0)}</span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-bold text-gray-900 block">{divYield ? `${divYield.toFixed(2)}%` : '0.00%'}</span>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <span className="text-sm font-bold text-slate-800 block">{divYield ? `${divYield.toFixed(2)}%` : '0.00%'}</span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-semibold text-gray-600 block">{divGrowth ? `${divGrowth.toFixed(2)}%` : '0%'}</span>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <span className="text-sm font-semibold text-slate-500 block">{divGrowth ? `${divGrowth.toFixed(2)}%` : '0%'}</span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3.5 text-right tabular-nums">
                         <div className="flex flex-col items-end">
-                          <span className={`text-sm font-bold block privacy-blur ${holding.gainLoss >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                          <span className={`text-sm font-extrabold block privacy-blur ${holding.gainLoss >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                             {holding.gainLoss >= 0 ? '+' : ''}{formatCurrency(holding.gainLoss)}
                           </span>
-                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded-md mt-0.5 ${holding.gainLoss >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+                          <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full mt-0.5 ${holding.gainLoss >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
                             {holding.gainLoss >= 0 ? '▲' : '▼'} {Math.abs(holding.total_invested > 0 ? (holding.gainLoss / holding.total_invested) * 100 : 0).toFixed(1)}%
                           </span>
                         </div>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className={`text-sm font-bold block ${irr >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <span className={`text-sm font-bold block ${irr >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                           {irr ? `${(irr >= 0 ? '▲ ' : '▼ ') + Math.abs(irr).toFixed(2)}%` : '0.00%'}
                         </span>
                       </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <span className="text-sm font-bold text-gray-900 block">{weight.toFixed(2)}%</span>
+                      <td className="px-4 py-3.5 text-right tabular-nums">
+                        <span className="text-sm font-bold text-slate-900 block">{weight.toFixed(2)}%</span>
                       </td>
                     </tr>
                   );
@@ -1696,13 +1702,13 @@ const OverviewTab = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 text-right">
+                  <div className="flex items-center gap-2 shrink-0 text-right tabular-nums">
                     <div className="flex flex-col items-end">
-                      <span className="font-black text-sm text-gray-900 privacy-blur">
+                      <span className="font-extrabold text-sm text-slate-900 privacy-blur">
                         {formatCurrency(h.value || 0)}
                       </span>
-                      <span className={`inline-flex items-center gap-0.5 text-[11px] font-extrabold px-1.5 py-0.5 rounded-md mt-0.5 ${
-                        isPositive ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'
+                      <span className={`inline-flex items-center gap-0.5 text-[11px] font-bold px-2 py-0.5 rounded-full mt-0.5 ${
+                        isPositive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                       }`}>
                         {isPositive ? '▲ +' : '▼ '}{formatCurrency(profitVal)} ({profitPct.toFixed(1)}%)
                       </span>

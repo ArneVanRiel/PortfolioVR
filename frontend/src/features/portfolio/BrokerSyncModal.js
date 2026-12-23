@@ -1505,7 +1505,20 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* 3. API KOPPELING (beschikbaar via rol-privilege canUseBrokerApiSync) */}
+              {/* 3. API KOPPELING (beschikbaar via rol-privilege canUseBrokerApiSync; subtiele PRO-melding voor Gratis) */}
+              {!canUseBrokerApi && (
+                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-start gap-3 text-xs text-amber-950">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 shrink-0 mt-0.5">
+                    🔒 PRO
+                  </span>
+                  <div>
+                    <div className="font-bold">Automatische eToro API-koppeling (Premium)</div>
+                    <p className="text-[11px] text-amber-900/80 mt-0.5 leading-relaxed">
+                      In de gratis versie kun je altijd onbeperkt je eToro Excel-rekeningoverzicht hierboven uploaden of transacties handmatig toevoegen. Met Premium synchroniseert je eToro-account automatisch via een API-sleutel.
+                    </p>
+                  </div>
+                </div>
+              )}
               {canUseBrokerApi && (
               <div className="p-6 bg-white rounded-3xl border border-gray-200 space-y-4">
                 <div className="flex items-center justify-between">
@@ -1619,6 +1632,19 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
               </div>
 
               {/* Directe DeGiro Cash Saldo Aanpassing & Live API (beschikbaar via rol-privilege canUseBrokerApiSync) */}
+              {!canUseBrokerApi && (
+                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-start gap-3 text-xs text-amber-950">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 shrink-0 mt-0.5">
+                    🔒 PRO
+                  </span>
+                  <div>
+                    <div className="font-bold">Directe DEGIRO Live Sync (Premium)</div>
+                    <p className="text-[11px] text-amber-900/80 mt-0.5 leading-relaxed">
+                      Upload hieronder gratis en veilig je DEGIRO CSV/Excel rekeningoverzicht (wij detecteren ook je vrije cash automatisch). Live API-sync is beschikbaar in Premium.
+                    </p>
+                  </div>
+                </div>
+              )}
               {canUseBrokerApi && (
               <>
               <div className="p-5 bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-50 rounded-3xl border border-blue-200 shadow-2xs space-y-3">

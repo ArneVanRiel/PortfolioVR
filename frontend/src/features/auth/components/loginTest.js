@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
+import { BrandLogoMark, AuthHeroIllustration } from '../../../components/ui/BrandVisuals';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
 
@@ -308,29 +309,61 @@ const LoginPageTest = () => {
     };
 
     return (
-        <div className="flex min-h-screen w-full items-center justify-center bg-gray-50/50 py-8 px-4">
-            <div className="w-full max-w-md bg-white rounded-xl shadow-lg p-8 border border-gray-100 relative">
-                
+        <div className="flex min-h-screen w-full items-center justify-center bg-[#F7F8FA] py-6 px-4">
+            <div className="w-full max-w-4xl bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden grid grid-cols-1 lg:grid-cols-2">
+                {/* Linkerkolom (Desktop): FinTech Merkpaneel met SVG-illustratie */}
+                <div className="hidden lg:flex flex-col justify-between p-10 bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-900 text-white">
+                    <Link to="/" className="flex items-center gap-2.5 w-fit">
+                        <BrandLogoMark className="w-9 h-9" />
+                        <span className="text-xl font-extrabold tracking-tight">
+                            Portfolio<span className="text-emerald-300">VR</span>
+                        </span>
+                    </Link>
+
+                    <div className="space-y-6 my-6">
+                        <AuthHeroIllustration />
+                        <div className="space-y-2">
+                            <h3 className="text-xl font-extrabold tracking-tight text-white">
+                                Grip op je beleggingen én Belgische fiscus.
+                            </h3>
+                            <p className="text-xs text-emerald-100/90 leading-relaxed">
+                                Upload je broker-CSV of koppel via API en zie direct je portefeuille, je tweemaandelijkse TOB, dividenden en meerwaardebelasting 2026.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-[11px] text-emerald-200/80 font-medium">
+                        <span>✓ DEGIRO, eToro, IBKR</span>
+                        <span>✓ FOD 2026 FIFO</span>
+                        <span>✓ Privacy-first</span>
+                    </div>
+                </div>
+
+                {/* Rechterkolom: Inlog- / Registratieformulier */}
+                <div className="p-6 sm:p-10 flex flex-col justify-center">
                 <div className="text-center mb-6">
-                    <h2 className="text-3xl font-bold text-gray-800">
-                        Portfolio<span className="text-blue-500">VR</span>
-                    </h2>
-                    <p className="text-gray-500 mt-2 text-sm">
+                    <Link to="/" className="inline-flex items-center justify-center gap-2.5 mb-2">
+                        <BrandLogoMark className="w-9 h-9 lg:hidden" />
+                        <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+                            Portfolio<span className="text-emerald-600">VR</span>
+                        </h2>
+                    </Link>
+                    <p className="text-slate-500 mt-1 text-sm">
                         {step === 2
                             ? 'Voer je verificatiecode in'
                             : mode === 'register'
-                                ? 'Maak een nieuw account aan'
+                                ? 'Maak een gratis account aan'
                                 : 'Log in op je account'}
                     </p>
                 </div>
 
                 {step === 1 && (
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 rounded-lg mb-5">
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl mb-5">
                         <button
                             type="button"
                             onClick={() => { setMode('login'); setAlert(null); }}
-                            className={`py-2 text-sm font-semibold rounded-md transition-all ${
-                                mode === 'login' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+                            className={`py-2 text-sm font-bold rounded-lg transition-all ${
+                                mode === 'login' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                             }`}
                         >
                             Inloggen
@@ -338,8 +371,8 @@ const LoginPageTest = () => {
                         <button
                             type="button"
                             onClick={() => { setMode('register'); setAlert(null); }}
-                            className={`py-2 text-sm font-semibold rounded-md transition-all ${
-                                mode === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+                            className={`py-2 text-sm font-bold rounded-lg transition-all ${
+                                mode === 'register' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                             }`}
                         >
                             Registreren
@@ -404,7 +437,7 @@ const LoginPageTest = () => {
                         <button
                             type="submit"
                             disabled={loading}
-                            className="w-full bg-blue-600 text-white font-semibold py-2.5 rounded-lg hover:bg-blue-700 transition-colors shadow-sm disabled:opacity-50"
+                            className="w-full bg-emerald-600 text-white font-bold py-2.5 rounded-xl hover:bg-emerald-700 transition-colors shadow-sm disabled:opacity-50"
                         >
                             {loading ? 'Bezig...' : 'Account aanmaken'}
                         </button>
@@ -491,7 +524,7 @@ const LoginPageTest = () => {
                                     <button 
                                         type="submit" 
                                         disabled={loading}
-                                        className="w-full bg-blue-600 text-white font-semibold py-2.5 rounded-lg hover:bg-blue-700 transition-colors shadow-sm disabled:opacity-50"
+                                        className="w-full bg-emerald-600 text-white font-bold py-2.5 rounded-xl hover:bg-emerald-700 transition-colors shadow-sm disabled:opacity-50"
                                     >
                                         {loading ? 'Bezig...' : 'Inloggen'}
                                     </button>
@@ -560,13 +593,14 @@ const LoginPageTest = () => {
                             <button 
                                 type="button" 
                                 onClick={() => setStep(1)}
-                                className="text-sm text-blue-500 font-medium hover:text-blue-700"
+                                className="text-sm text-emerald-600 font-semibold hover:text-emerald-700"
                             >
                                 Terug naar inloggen
                             </button>
                         </div>
                     </form>
                 )}
+                </div>
             </div>
         </div>
     );

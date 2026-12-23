@@ -7,6 +7,9 @@ import TransactionsTab from './components/TransactionsTab';
 import GrowthTab from './components/GrowthTab';
 import StrategyAdvisorTab from './StrategyAdvisorTab';
 import TaxesTab from './TaxesTab';
+import { EmptyPortfolioIllustration, BROKER_BADGE_STYLES } from '../../components/ui/BrandVisuals';
+import CapReminderModal, { isForeignBroker, readCapDeclaredBrokers, saveCapDeclaredBrokers } from '../../components/ui/CapReminderModal';
+import TaxGuideModal from '../../components/ui/TaxGuideModal';
 
 import { useIncognito } from '../../hooks/useIncognito';
 import {
@@ -196,7 +199,48 @@ const PortfolioManager = () => {
     fetchProfileCurrency();
   }, []);
 
+  const [proInfoModal, setProInfoModal] = useState(null);
+  const [hasFiscusAlert, setHasFiscusAlert] = useState(() => localStorage.getItem('fiscus_has_alert') === 'true');
+  const [capReminderBrokers, setCapReminderBrokers] = useState([]);
+  const [showCapReminderModal, setShowCapReminderModal] = useState(false);
+  const [showTaxGuideModal, setShowTaxGuideModal] = useState(false);
   const [isRecalculating, setIsRecalculating] = useState(false);
+
+  useEffect(() => {
+    const onOpenGuide = () => setShowTaxGuideModal(true);
+    window.addEventListener('openTaxGuideModal', onOpenGuide);
+    return () => window.removeEventListener('openTaxGuideModal', onOpenGuide);
+  }, []);
+
+  // Proactieve eenmalige CAP-melding zodra er een buitenlandse broker in de transacties staat die nog niet gemeld is
+  useEffect(() => {
+    if (isDemo || !Array.isArray(rawTransactions) || rawTransactions.length === 0) return;
+    if (sessionStorage.getItem('cap_reminder_snoozed') === 'true') return;
+    const declaredMap = readCapDeclaredBrokers();
+    const seen = new Map();
+    rawTransactions.forEach((t) => {
+      const bName = String(t.broker_name || (Number(t.broker_id) === 1 ? 'eToro' : '')).trim();
+      if (!bName || !isForeignBroker(bName)) return;
+      const key = bName.toLowerCase();
+      if (!declaredMap[key] && !seen.has(key)) {
+        seen.set(key, bName);
+      }
+    });
+    const undeclared = Array.from(seen.values());
+    if (undeclared.length > 0) {
+      setCapReminderBrokers(undeclared);
+      setShowCapReminderModal(true);
+    }
+  }, [rawTransactions, isDemo]);
+
+  useEffect(() => {
+    const onFiscusAlert = (e) => {
+      const next = typeof e?.detail === 'boolean' ? e.detail : localStorage.getItem('fiscus_has_alert') === 'true';
+      setHasFiscusAlert(next);
+    };
+    window.addEventListener('fiscusAlertStateChanged', onFiscusAlert);
+    return () => window.removeEventListener('fiscusAlertStateChanged', onFiscusAlert);
+  }, []);
   const [recalcProgress, setRecalcProgress] = useState(0);
   const [isRepairing, setIsRepairing] = useState(false);
   const [repairProgress, setRepairProgress] = useState(0);
@@ -1721,7 +1765,7 @@ const PortfolioManager = () => {
     hover: { mode: 'nearest', intersect: true }
   }), [chartView, history, showTransOnChart, filteredTransactions]);
 
-  const isFiscusBeta = !isAdmin && (userRole === 'fiscus_beta' || previewRole === 'fiscus_beta');
+  const isFiscusBeta = !isAdmin && (userRole === 'free' || userRole === 'fiscus_beta' || previewRole === 'free' || previewRole === 'fiscus_beta');
 
   // Granulaire tab-rechten (GeoDynamics-stijl: elk vinkje bij Rollen & Rechten werkt direct door)
   const canTab = (key, fallback = true) => {
@@ -1740,7 +1784,7 @@ const PortfolioManager = () => {
     ...(canTab('canViewPortfolioMetrics', true) ? [{ id: 'metrics', label: 'Metrics', icon: 'ph-sliders' }] : []),
     ...(canTab('canViewPortfolioTransactions', true) ? [{ id: 'transactions', label: isFiscusBeta ? 'Transacties' : 'Transactions', icon: 'ph-list-dashes' }] : []),
     ...(canTab('canViewPortfolioIncome', true) ? [{ id: 'income', label: 'Income', icon: 'ph-wallet' }] : []),
-    ...(canTab('canViewPortfolioTaxes', true) ? [{ id: 'taxes', label: isFiscusBeta ? 'Fiscus & TOB' : 'Taxes', icon: 'ph-wallet' }] : [])
+    ...(canTab('canViewPortfolioTaxes', true) ? [{ id: 'taxes', label: 'Belastingen', icon: 'ph-receipt' }] : [])
   ];
 
   // Zorg dat gebruiker altijd op een toegestane tab staat (ook na rol-wijziging of abonnement-downgrade)
@@ -2128,15 +2172,66 @@ const PortfolioManager = () => {
                   type="button"
                   onClick={() => startTransition(() => setActiveTab(tab.id))}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm transition-all text-left ${isActive
-                    ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                    : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                    ? 'font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/70 shadow-2xs'
+                    : 'font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
                     }`}
                 >
-                  <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
-                  <span>{tab.label}</span>
+                  <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}></i>
+                  <span className="flex-1 truncate">{tab.label}</span>
+                  {tab.id === 'taxes' && hasFiscusAlert && (
+                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" title="Openstaande TOB of maandelijkse CSV-check"></span>
+                  )}
                 </button>
               );
             })}
+
+            {/* Subtiele lichtgrijze Premium deeltabs: enkel voor deeltabs die in Niveau 1 (app_catalog) én in een ACTIEVE hogere rol (pro_features) AAN staan, maar in deze rol UIT */}
+            {!isAdmin && (() => {
+              let catalog = null;
+              let activePro = null;
+              try {
+                const rawCat = localStorage.getItem('app_catalog');
+                if (rawCat) catalog = JSON.parse(rawCat);
+                const rawPro = localStorage.getItem('pro_features');
+                if (rawPro) activePro = JSON.parse(rawPro);
+              } catch {}
+              const lockedProSubtabs = [
+                { id: 'diversification', permKey: 'canViewPortfolioDiversification', label: 'Spreiding', icon: 'ph-chart-polar', desc: 'Zie in één oogopslag je verdeling per sector, regio, valuta en assetklasse zodat je portefeuille in balans blijft.' },
+                { id: 'dividends', permKey: 'canViewPortfolioDividends', label: 'Dividenden Kalender', icon: 'ph-money', desc: 'Maandelijkse dividendkalender, verwachte uitkeringen en historisch dividendrendement per aandeel.' },
+                { id: 'growth', permKey: 'canViewPortfolioGrowth', label: 'Groei & XIRR', icon: 'ph-trend-up', desc: 'Bereken je echte tijdgewogen en geldgewogen rendement (XIRR) en vergelijk met de S&P 500 of MSCI World.' },
+                { id: 'metrics', permKey: 'canViewPortfolioMetrics', label: 'Metrics', icon: 'ph-sliders', desc: 'Geavanceerde portefeuille-statistieken en risicokengetallen.' },
+                { id: 'income', permKey: 'canViewPortfolioIncome', label: 'Income', icon: 'ph-coins', desc: 'Passief inkomen projecties op basis van je huidige portefeuille.' },
+              ].filter(pt =>
+                Boolean(activePro && activePro[pt.permKey]) &&
+                (!catalog || catalog[pt.permKey] !== false) &&
+                !canTab(pt.permKey, true)
+              );
+
+              if (lockedProSubtabs.length === 0) return null;
+              return (
+                <div className="pt-3 mt-2 border-t border-slate-200/70 space-y-0.5">
+                  <div className="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                    Premium Deeltabs
+                  </div>
+                  {lockedProSubtabs.map(pt => (
+                    <button
+                      key={pt.id}
+                      type="button"
+                      onClick={() => setProInfoModal(pt)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-600 hover:bg-slate-100/60 transition-all text-left"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <i className={`ph-fill ${pt.icon} text-base text-slate-300`}></i>
+                        <span className="truncate">{pt.label}</span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                        PRO
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
             {/* Strategie als apart portfolio / Totaalbeeld (enkel zichtbaar als gebruiker toegang heeft tot Strategie/Doelen) */}
             {canUseAdvisor && activeTab !== 'advisor' && (
@@ -2200,8 +2295,18 @@ const PortfolioManager = () => {
             )}
           </div>
 
-          {/* Onderste vaste sectie: Valuta + Synchroniseer + Brokers (Altijd direct zichtbaar in viewport!) */}
-          <div className="shrink-0 mt-auto pt-2 border-t border-gray-200/80 space-y-1.5 pb-1">
+          {/* Onderste vaste sectie: Gids + Valuta + Synchroniseer + Brokers (Altijd direct zichtbaar in viewport!) */}
+          <div className="shrink-0 mt-auto pt-2 border-t border-slate-200/80 space-y-1.5 pb-1">
+            {/* Algemene Belgische Belastinggids knop (exact zoals ? Hoe werkt Budget?) */}
+            <button
+              type="button"
+              onClick={() => setShowTaxGuideModal(true)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs font-bold text-emerald-700 hover:bg-emerald-50 transition-colors text-left"
+            >
+              <i className="ph-fill ph-question text-base text-emerald-600 shrink-0"></i>
+              <span className="truncate">Hoe werken belastingen?</span>
+            </button>
+
             {/* Valuta Keuze Desktop */}
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Valuta</span>
@@ -2228,7 +2333,7 @@ const PortfolioManager = () => {
               type="button"
               onClick={() => fetchPortfolioData()}
               disabled={loading}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black transition-all shadow-xs"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
               title="Data en Synchronisatie Status vernieuwen"
             >
               <i className={`ph-bold ph-arrows-clockwise text-base ${loading ? 'animate-spin' : ''}`}></i>
@@ -2239,7 +2344,7 @@ const PortfolioManager = () => {
             <button
               type="button"
               onClick={() => setIsBrokerSyncOpen(true)}
-              className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-gray-500 hover:text-indigo-600 font-semibold transition-colors"
+              className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-slate-500 hover:text-emerald-700 font-semibold transition-colors"
               title="Brokers beheren en bestanden importeren"
             >
               <i className="ph-fill ph-plug-charging text-amber-500"></i>
@@ -2432,34 +2537,39 @@ const PortfolioManager = () => {
 
           {/* --- TAB CONTENT: COMMON --- */}
           {activeTab === 'common' && !loading && rawTransactions.length === 0 ? (
-            <div className="bg-white rounded-3xl border border-gray-200 shadow-sm p-6 sm:p-10 max-w-3xl mx-auto my-4 text-center space-y-6">
-              <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto text-3xl shadow-2xs">
-                <i className="ph-fill ph-file-csv"></i>
-              </div>
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm p-6 sm:p-10 max-w-3xl mx-auto my-4 text-center space-y-6">
+              <EmptyPortfolioIllustration />
               <div className="space-y-2">
-                <h2 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
                   Start binnen 30 seconden
                 </h2>
-                <p className="text-sm text-gray-500 max-w-xl mx-auto leading-relaxed">
-                  Upload een CSV- of Excel-export van je broker (zoals <strong>DEGIRO</strong>, <strong>eToro</strong>, <strong>Trading 212</strong>, <strong>IBKR/Lynx</strong> of <strong>Freedom24</strong>) en zie direct je portefeuille, je tweemaandelijkse TOB, je dividenden en je Belgische meerwaardebelasting 2026.
+                <p className="text-sm text-slate-500 max-w-xl mx-auto leading-relaxed">
+                  Upload een CSV- of Excel-export (of koppel je broker-API) en zie direct je portefeuille, je tweemaandelijkse TOB, je dividenden en je Belgische meerwaardebelasting 2026.
                 </p>
+                <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2">
+                  {Object.entries(BROKER_BADGE_STYLES).map(([k, b]) => (
+                    <span key={k} className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${b.bg}`}>
+                      {b.label}
+                    </span>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left pt-2">
-                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
-                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 1</div>
-                  <div className="text-sm font-bold text-gray-900">Upload je CSV</div>
-                  <p className="text-xs text-gray-500">Geen bank- of brokerwachtwoorden nodig. Enkel je exportbestand.</p>
+                <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-slate-200/70 space-y-1">
+                  <div className="text-xs font-extrabold text-emerald-700 uppercase tracking-wider">Stap 1</div>
+                  <div className="text-sm font-bold text-slate-900">Importeer of koppel</div>
+                  <p className="text-xs text-slate-500">Kies voor een veilige CSV-upload of automatische broker-API sync.</p>
                 </div>
-                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
-                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 2</div>
-                  <div className="text-sm font-bold text-gray-900">Zuiver grootboek</div>
-                  <p className="text-xs text-gray-500">Dubbele transacties worden automatisch herkend en voorkomen.</p>
+                <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-slate-200/70 space-y-1">
+                  <div className="text-xs font-extrabold text-emerald-700 uppercase tracking-wider">Stap 2</div>
+                  <div className="text-sm font-bold text-slate-900">Zuiver grootboek</div>
+                  <p className="text-xs text-slate-500">Dubbele transacties worden automatisch herkend en voorkomen.</p>
                 </div>
-                <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100 space-y-1">
-                  <div className="text-xs font-black text-blue-600 uppercase tracking-wider">Stap 3</div>
-                  <div className="text-sm font-bold text-gray-900">Belgische Fiscus</div>
-                  <p className="text-xs text-gray-500">Direct overzicht van TOB, dividenden en FIFO meerwaarde 2026.</p>
+                <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-slate-200/70 space-y-1">
+                  <div className="text-xs font-extrabold text-emerald-700 uppercase tracking-wider">Stap 3</div>
+                  <div className="text-sm font-bold text-slate-900">Belgische Fiscus</div>
+                  <p className="text-xs text-slate-500">Direct overzicht van TOB, dividenden en FIFO meerwaarde 2026.</p>
                 </div>
               </div>
 
@@ -2467,7 +2577,7 @@ const PortfolioManager = () => {
                 <button
                   type="button"
                   onClick={() => setIsBrokerSyncOpen(true)}
-                  className="w-full sm:w-auto px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 text-sm"
+                  className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 text-sm"
                 >
                   <i className="ph-bold ph-upload-simple text-lg"></i>
                   <span>Upload je eerste broker-CSV</span>
@@ -2475,7 +2585,7 @@ const PortfolioManager = () => {
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(true)}
-                  className="w-full sm:w-auto px-5 py-3 bg-white hover:bg-gray-50 text-gray-700 font-bold rounded-xl border border-gray-300 transition-all flex items-center justify-center gap-2 text-sm"
+                  className="w-full sm:w-auto px-5 py-3 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl border border-slate-200 transition-all flex items-center justify-center gap-2 text-sm"
                 >
                   <i className="ph-bold ph-plus text-base"></i>
                   <span>Handmatig toevoegen</span>
@@ -2844,6 +2954,66 @@ const PortfolioManager = () => {
           </div>
         </div>
       )}
+      {/* Uitleg-popup voor Premium deeltab */}
+      {proInfoModal && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4" onClick={() => setProInfoModal(null)}>
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200 shadow-2xl space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center text-xl">
+                  <i className={`ph-fill ${proInfoModal.icon}`}></i>
+                </div>
+                <div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-50 text-amber-800 border border-amber-200">
+                    🔒 PREMIUM DEELTAB
+                  </span>
+                  <h3 className="text-lg font-extrabold text-slate-900 mt-1">{proInfoModal.label}</h3>
+                </div>
+              </div>
+              <button type="button" onClick={() => setProInfoModal(null)} className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100">
+                <i className="ph-bold ph-x text-base"></i>
+              </button>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">{proInfoModal.desc}</p>
+            <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-900">
+              In de <strong>Gratis versie</strong> werken Overzicht, Transacties (CSV/handmatig) en je volledige Belgische Fiscus &amp; TOB al 100% zelfstandig.
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setProInfoModal(null)}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm"
+              >
+                Begrepen
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Proactieve eenmalige CAP-melding bij buitenlandse broker */}
+      <CapReminderModal
+        isOpen={showCapReminderModal}
+        brokers={capReminderBrokers}
+        onMarkDeclared={(brokersList) => {
+          const current = readCapDeclaredBrokers();
+          brokersList.forEach((b) => {
+            current[String(b).trim().toLowerCase()] = true;
+          });
+          saveCapDeclaredBrokers(current);
+          setShowCapReminderModal(false);
+        }}
+        onRemindLater={() => {
+          sessionStorage.setItem('cap_reminder_snoozed', 'true');
+          setShowCapReminderModal(false);
+        }}
+      />
+
+      {/* Algemene Belgische Belastinggids Popup (zoals ? Hoe werkt Budget?) */}
+      <TaxGuideModal
+        isOpen={showTaxGuideModal}
+        onClose={() => setShowTaxGuideModal(false)}
+      />
     </div>
   );
 };

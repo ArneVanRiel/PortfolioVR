@@ -77,7 +77,7 @@ const TransactionsTab = ({
           <button
             type="button"
             onClick={onOpenBrokerSync}
-            className="flex-1 py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-xs flex items-center justify-center gap-1.5"
+            className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 transition-all"
           >
             <i className="ph-bold ph-arrows-clockwise text-sm"></i>
             <span>CSV / Broker Sync</span>
@@ -87,7 +87,7 @@ const TransactionsTab = ({
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="flex-1 py-2.5 px-3 bg-white hover:bg-gray-50 text-gray-900 font-bold rounded-xl text-xs border border-gray-300 shadow-2xs flex items-center justify-center gap-1.5"
+            className="flex-1 py-2.5 px-3 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs border border-slate-200 shadow-2xs flex items-center justify-center gap-1.5 transition-all"
           >
             <i className="ph-bold ph-plus text-sm"></i>
             <span>Toevoegen</span>
@@ -95,63 +95,63 @@ const TransactionsTab = ({
         )}
       </div>
 
-      {/* 1B. GROOTBOEK HEADER MET SYNC STATUS BANNER (Desktop) */}
-      <div className="hidden sm:flex bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white p-5 md:p-6 rounded-2xl shadow-lg border border-slate-700/50 flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
+      {/* 1B. CALM FINTECH EMERALD GROOTBOEK HEADER (Desktop) */}
+      <div className="hidden sm:flex bg-white p-5 md:p-6 rounded-2xl shadow-sm border border-slate-200/80 flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5">
-            <span className="px-2.5 py-1 bg-blue-500/20 text-blue-300 border border-blue-400/30 rounded-lg text-xs font-black tracking-wider uppercase flex items-center gap-1.5">
+            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[11px] font-extrabold tracking-wide uppercase flex items-center gap-1.5">
               <i className="ph-fill ph-book-bookmark text-sm"></i>
               Grootboek
             </span>
-            <h2 className="text-lg md:text-xl font-black tracking-tight text-white flex items-center gap-2">
-              Transacties & Boekhouding
+            <h2 className="text-lg md:text-xl font-extrabold tracking-tight text-slate-900">
+              Transacties &amp; Boekhouding
             </h2>
           </div>
-          <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Het grootboek is de ultieme bron van waarheid. Alle rendementen, posities en rapportages worden op deze historie gebaseerd.
+          <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
+            Het grootboek is de bron van waarheid voor je posities, rendement en Belgische fiscus (TOB, dividenden &amp; meerwaarde).
           </p>
         </div>
 
         {/* Sync Status Pills & Action Buttons */}
         <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
           {/* eToro Sync pill */}
-          <div className="px-3 py-2 bg-slate-800/80 border border-slate-700 rounded-xl text-xs flex items-center gap-2 shadow-sm">
-            <span className={`w-2.5 h-2.5 rounded-full ${ledgerMeta?.last_etoro_sync ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+          <div className="px-3 py-2 bg-[#F7F8FA] border border-slate-200/80 rounded-xl text-xs flex items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${ledgerMeta?.last_etoro_sync ? 'bg-emerald-500' : 'bg-amber-400'}`}></span>
             <div>
-              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">eToro API</div>
-              <div className="text-xs font-semibold text-slate-200">
+              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">eToro</div>
+              <div className="text-[11px] font-bold text-slate-700 tabular-nums">
                 {ledgerMeta?.last_etoro_sync ? formatDate(ledgerMeta.last_etoro_sync) : 'Niet gesynchroniseerd'}
               </div>
             </div>
           </div>
 
           {/* DeGiro Upload pill */}
-          <div className="px-3 py-2 bg-slate-800/80 border border-slate-700 rounded-xl text-xs flex items-center gap-2 shadow-sm">
-            <span className={`w-2.5 h-2.5 rounded-full ${ledgerMeta?.last_degiro_upload ? 'bg-blue-400' : 'bg-slate-500'}`}></span>
+          <div className="px-3 py-2 bg-[#F7F8FA] border border-slate-200/80 rounded-xl text-xs flex items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${ledgerMeta?.last_degiro_upload ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
             <div>
-              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">DeGiro Upload</div>
-              <div className="text-xs font-semibold text-slate-200">
-                {ledgerMeta?.last_degiro_upload ? formatDate(ledgerMeta.last_degiro_upload) : 'Geen bestand geüpload'}
+              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">DeGiro CSV</div>
+              <div className="text-[11px] font-bold text-slate-700 tabular-nums">
+                {ledgerMeta?.last_degiro_upload ? formatDate(ledgerMeta.last_degiro_upload) : 'Geen upload'}
               </div>
             </div>
           </div>
 
           {/* Actieknoppen */}
-          <div className="flex items-center gap-2 ml-auto lg:ml-2">
+          <div className="flex items-center gap-2 ml-auto lg:ml-1">
             {onOpenBrokerSync && (
               <button
                 onClick={onOpenBrokerSync}
-                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs shadow-md transition-all flex items-center gap-1.5"
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
                 title="Koppel broker API of upload rekeningoverzicht"
               >
                 <i className="ph-bold ph-arrows-clockwise text-sm"></i>
-                Brokers & Sync
+                Brokers &amp; Sync
               </button>
             )}
             {onOpenAddModal && (
               <button
                 onClick={onOpenAddModal}
-                className="px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-900 font-bold rounded-xl text-xs shadow-md transition-all flex items-center gap-1.5"
+                className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs border border-slate-200 transition-all flex items-center gap-1.5"
                 title="Voeg handmatig een transactie toe"
               >
                 <i className="ph-bold ph-plus text-sm"></i>
@@ -266,16 +266,16 @@ const TransactionsTab = ({
       </div>
 
       {/* 4. SEARCH & FILTERS BAR */}
-      <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col md:flex-row justify-between items-stretch md:items-center gap-4">
-        <h3 className="text-base font-bold text-gray-900 tracking-tight flex items-center gap-2">
-          <i className="ph-bold ph-list-dashes text-lg text-blue-600"></i>
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col md:flex-row justify-between items-stretch md:items-center gap-4">
+        <h3 className="text-base font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
+          <i className="ph-bold ph-list-dashes text-lg text-emerald-600"></i>
           Transactiehistorie
         </h3>
         
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
           {/* Search bar */}
           <div className="relative min-w-[200px]">
-            <i className="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"></i>
+            <i className="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
             <input 
               type="text" 
               placeholder="Zoek aandeel of ISIN..." 
@@ -284,7 +284,7 @@ const TransactionsTab = ({
                 setTransSearch(e.target.value);
                 setTransCurrentPage(1);
               }} 
-              className="pl-9 pr-4 py-2 w-full bg-gray-50 border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+              className="pl-9 pr-4 py-2 w-full bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
             />
           </div>
 
@@ -295,7 +295,7 @@ const TransactionsTab = ({
               setTransTypeFilter(e.target.value);
               setTransCurrentPage(1);
             }}
-            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-600 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all"
+            className="px-3 py-2 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer transition-all"
           >
             <option value="">Alle Types</option>
             <option value="BUY">BUY</option>
@@ -312,7 +312,7 @@ const TransactionsTab = ({
               setTransPlatformFilter(e.target.value);
               setTransCurrentPage(1);
             }}
-            className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-600 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all"
+            className="px-3 py-2 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer transition-all"
           >
             <option value="">Alle Platforms</option>
             {availablePlatforms.map(plat => (
@@ -323,10 +323,10 @@ const TransactionsTab = ({
       </div>
 
       {/* 5. MAIN TRANSACTIONS TABLE (Mobiele kaarten op GSM, volledige tabel op desktop) */}
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
         {loading ? (
           <div className="flex justify-center items-center py-16">
-            <div className="animate-spin rounded-full h-8 w-8 border-4 border-gray-100 border-t-blue-600"></div>
+            <div className="animate-spin rounded-full h-8 w-8 border-4 border-slate-100 border-t-emerald-600"></div>
           </div>
         ) : (
           <>
@@ -368,12 +368,12 @@ const TransactionsTab = ({
                             {dateLabel} • {t.broker_name || 'Broker'} {isImported ? '• 🔒 Import' : '• Handmatig'}
                           </div>
                         </div>
-                        <div className="text-right shrink-0 privacy-blur">
-                          <div className="text-sm font-black text-gray-900">
+                        <div className="text-right shrink-0 privacy-blur tabular-nums">
+                          <div className="text-sm font-extrabold text-slate-900">
                             {isIncognito ? '••••' : formatCurrency(totalNative, txCurrency)}
                           </div>
                           {!isCash && (
-                            <div className="text-[11px] text-gray-500">
+                            <div className="text-[11px] text-slate-500">
                               {isIncognito ? '••' : `${t.quantity} × ${formatCurrency(t.price, txCurrency)}`}
                             </div>
                           )}
@@ -381,11 +381,11 @@ const TransactionsTab = ({
                       </div>
 
                       {!isDemo && !isImported && (
-                        <div className="flex items-center justify-end gap-2 pt-1 border-t border-gray-50">
+                        <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-50">
                           <button
                             type="button"
                             onClick={() => { setTransactionToEdit(t); setIsEditModalOpen(true); }}
-                            className="px-2.5 py-1 text-[11px] font-bold text-blue-600 bg-blue-50 rounded-lg"
+                            className="px-2.5 py-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 rounded-lg"
                           >
                             Bewerken
                           </button>
@@ -408,53 +408,53 @@ const TransactionsTab = ({
             <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-gray-50/70 border-b border-gray-200">
+                <tr className="bg-[#F7F8FA] border-b border-slate-200/80">
                   <th 
-                    className="px-5 py-3.5 text-left text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-5 py-3.5 text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('purchase_time')}
                   >
                     Datum{getSortIcon(transSort, 'purchase_time')}
                   </th>
                   <th 
-                    className="px-4 py-3.5 text-left text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-4 py-3.5 text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('transaction_type')}
                   >
                     Type{getSortIcon(transSort, 'transaction_type')}
                   </th>
                   <th 
-                    className="px-5 py-3.5 text-left text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-5 py-3.5 text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('ticker_symbol')}
                   >
                     Asset{getSortIcon(transSort, 'ticker_symbol')}
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-400 uppercase tracking-wider select-none">
+                  <th className="px-4 py-3.5 text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider select-none">
                     Herkomst / Bron
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-400 uppercase tracking-wider select-none">
+                  <th className="px-4 py-3.5 text-left text-[11px] font-bold text-slate-400 uppercase tracking-wider select-none">
                     Platform
                   </th>
                   <th 
-                    className="px-4 py-3.5 text-right text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-4 py-3.5 text-right text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('quantity')}
                   >
                     Aantal{getSortIcon(transSort, 'quantity')}
                   </th>
                   <th 
-                    className="px-4 py-3.5 text-right text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-4 py-3.5 text-right text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('price')}
                   >
                     Prijs{getSortIcon(transSort, 'price')}
                   </th>
                   <th 
-                    className="px-5 py-3.5 text-right text-xs font-bold text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none transition-colors" 
+                    className="px-5 py-3.5 text-right text-[11px] font-bold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-700 select-none transition-colors" 
                     onClick={() => handleTransSort('total_value')}
                   >
                     Totaal{getSortIcon(transSort, 'total_value')}
                   </th>
-                  {!isDemo && <th className="px-5 py-3.5 text-right text-xs font-bold text-gray-400 uppercase tracking-wider">Acties</th>}
+                  {!isDemo && <th className="px-5 py-3.5 text-right text-[11px] font-bold text-slate-400 uppercase tracking-wider">Acties</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="divide-y divide-slate-100">
                 {currentTransactions.map((t, idx) => {
                   const isCash = ['DEPOSIT', 'WITHDRAWAL'].includes(t.transaction_type);
                   const isImported = t.import_source && t.import_source !== 'manual';
@@ -469,12 +469,12 @@ const TransactionsTab = ({
                   const convertedTotal = txCurrency === 'USD' ? ((t.quantity * t.price) / fx) : ((t.quantity * t.price) * fx);
 
                   return (
-                    <tr key={idx} className="hover:bg-gray-50/50 transition-all">
+                    <tr key={idx} className="hover:bg-emerald-50/30 transition-colors">
                       {/* Datum */}
-                      <td className="px-5 py-4 whitespace-nowrap text-xs font-semibold text-gray-500">
+                      <td className="px-5 py-4 whitespace-nowrap text-xs font-semibold text-slate-500 tabular-nums">
                         <div>{new Date(t.purchase_time).toLocaleDateString('nl-BE')}</div>
                         {t.updated_at && (
-                          <div className="text-[10px] text-gray-400 font-normal">
+                          <div className="text-[10px] text-slate-400 font-normal">
                             bijgewerkt {new Date(t.updated_at).toLocaleDateString('nl-BE')}
                           </div>
                         )}
@@ -482,13 +482,13 @@ const TransactionsTab = ({
 
                       {/* Type */}
                       <td className="px-4 py-4 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 inline-flex text-[10px] font-bold rounded ${
-                          t.transaction_type === 'BUY' ? 'bg-emerald-50 text-emerald-600 border border-emerald-100' :
-                          t.transaction_type === 'SELL' ? 'bg-rose-50 text-rose-600 border border-rose-100' :
-                          t.transaction_type === 'DEPOSIT' ? 'bg-blue-50 text-blue-600 border border-blue-100' :
-                          t.transaction_type === 'WITHDRAWAL' ? 'bg-purple-50 text-purple-600 border border-purple-100' :
-                          t.transaction_type === 'DIVIDEND' ? 'bg-amber-50 text-amber-600 border border-amber-100' :
-                          'bg-gray-50 text-gray-600 border border-gray-100'
+                        <span className={`px-2.5 py-0.5 inline-flex text-[10px] font-extrabold rounded-full border ${
+                          t.transaction_type === 'BUY' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                          t.transaction_type === 'SELL' ? 'bg-rose-50 text-rose-700 border-rose-200' :
+                          t.transaction_type === 'DEPOSIT' ? 'bg-slate-100 text-slate-700 border-slate-200' :
+                          t.transaction_type === 'WITHDRAWAL' ? 'bg-slate-100 text-slate-600 border-slate-200' :
+                          t.transaction_type === 'DIVIDEND' ? 'bg-amber-50 text-amber-800 border-amber-200' :
+                          'bg-slate-50 text-slate-600 border-slate-200'
                         }`}>
                           {t.transaction_type}
                         </span>
@@ -501,12 +501,12 @@ const TransactionsTab = ({
                         ) : (
                           <div className="flex flex-col">
                             <span 
-                              className="cursor-pointer text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors hover:underline"
+                              className="cursor-pointer text-xs font-extrabold text-emerald-700 hover:text-emerald-800 transition-colors hover:underline"
                               onClick={() => navigate(`/analysis?ticker=${t.ticker_symbol}`)}
                             >
                               {t.ticker_symbol || `ID: ${t.aandeel_id}`}
                             </span>
-                            <span className="text-[10px] text-gray-400 font-medium max-w-[150px] truncate">{t.stock_name}</span>
+                            <span className="text-[10px] text-slate-400 font-medium max-w-[150px] truncate">{t.stock_name}</span>
                           </div>
                         )}
                       </td>
@@ -572,17 +572,17 @@ const TransactionsTab = ({
                       </td>
 
                       {/* Aantal */}
-                      <td className="px-4 py-4 whitespace-nowrap text-xs font-semibold text-gray-600 text-right privacy-blur">
+                      <td className="px-4 py-4 whitespace-nowrap text-xs font-semibold text-slate-600 text-right tabular-nums privacy-blur">
                         {isIncognito ? '••••••' : isCash ? '-' : t.quantity}
                       </td>
 
                       {/* Prijs */}
-                      <td className="px-4 py-4 whitespace-nowrap text-xs font-semibold text-gray-600 text-right privacy-blur">
+                      <td className="px-4 py-4 whitespace-nowrap text-xs font-semibold text-slate-600 text-right tabular-nums privacy-blur">
                         {isCash ? '-' : (
                           <div>
-                            <span className="font-bold text-gray-900">{formatCurrency(t.price, txCurrency)}</span>
+                            <span className="font-bold text-slate-900">{formatCurrency(t.price, txCurrency)}</span>
                             {isForeign && (
-                              <span className="block text-[10px] text-gray-400 font-medium">
+                              <span className="block text-[10px] text-slate-400 font-medium">
                                 ({formatCurrency(convertedPrice, displayCurrency)})
                               </span>
                             )}
@@ -591,11 +591,11 @@ const TransactionsTab = ({
                       </td>
 
                       {/* Totaal */}
-                      <td className="px-5 py-4 whitespace-nowrap text-xs font-bold text-gray-900 text-right privacy-blur">
+                      <td className="px-5 py-4 whitespace-nowrap text-xs font-extrabold text-slate-900 text-right tabular-nums privacy-blur">
                         <div>
                           <span>{formatCurrency(t.quantity * t.price, txCurrency)}</span>
                           {isForeign && (
-                            <span className="block text-[10px] text-gray-400 font-medium">
+                            <span className="block text-[10px] text-slate-400 font-medium">
                               ({formatCurrency(convertedTotal, displayCurrency)})
                             </span>
                           )}
@@ -608,10 +608,10 @@ const TransactionsTab = ({
                           {isImported ? (
                             <div className="flex items-center justify-end">
                               <span 
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-gray-400 bg-gray-100/80 border border-gray-200 px-2 py-1 rounded cursor-help"
+                                className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 bg-slate-100/80 border border-slate-200 px-2 py-1 rounded cursor-help"
                                 title="Geïmporteerd via broker / API. Kan niet direct gewijzigd worden om het grootboek zuiver te houden. Boek eventueel een correctie via + Toevoegen."
                               >
-                                <i className="ph-fill ph-lock-simple text-xs text-gray-500"></i>
+                                <i className="ph-fill ph-lock-simple text-xs text-slate-500"></i>
                                 Vergrendeld
                               </span>
                             </div>
@@ -619,7 +619,7 @@ const TransactionsTab = ({
                             <div className="flex items-center justify-end gap-1.5">
                               <button 
                                 onClick={() => { setTransactionToEdit(t); setIsEditModalOpen(true); }} 
-                                className="text-gray-400 hover:text-blue-600 p-1.5 rounded-lg hover:bg-blue-50 transition-all" 
+                                className="text-slate-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-all" 
                                 title="Bewerken"
                               >
                                 <i className="ph-fill ph-pencil-simple text-base"></i>
@@ -653,7 +653,7 @@ const TransactionsTab = ({
 
         {/* Pagination Bar */}
         {!loading && processedTransactions.length > 0 && (
-          <div className="flex flex-col sm:flex-row justify-between items-center px-6 py-4 border-t border-gray-200 bg-gray-50/70 text-xs text-gray-500 font-bold gap-3">
+          <div className="flex flex-col sm:flex-row justify-between items-center px-6 py-4 border-t border-slate-200/80 bg-[#F7F8FA] text-xs text-slate-500 font-bold gap-3 tabular-nums">
             <div>
               Toont {(transCurrentPage - 1) * transPerPage + 1} tot {Math.min(transCurrentPage * transPerPage, processedTransactions.length)} van de {processedTransactions.length} transacties
             </div>
@@ -661,17 +661,17 @@ const TransactionsTab = ({
               <button 
                 onClick={() => setTransCurrentPage(p => Math.max(1, p - 1))} 
                 disabled={transCurrentPage === 1}
-                className="px-3 py-2 bg-white border border-gray-200 text-gray-600 font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-sm"
+                className="px-3.5 py-2 bg-white border border-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-2xs"
               >
                 Vorige
               </button>
-              <span className="px-3 py-2 bg-gray-200/60 text-gray-700 rounded-lg">
-                Pagina {transCurrentPage} van {totalTransPages}
+              <span className="px-3.5 py-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl font-extrabold">
+                {transCurrentPage} / {totalTransPages}
               </span>
               <button 
                 onClick={() => setTransCurrentPage(p => Math.min(totalTransPages, p + 1))} 
                 disabled={transCurrentPage === totalTransPages}
-                className="px-3 py-2 bg-white border border-gray-200 text-gray-600 font-bold rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-sm"
+                className="px-3.5 py-2 bg-white border border-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-2xs"
               >
                 Volgende
               </button>

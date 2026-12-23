@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { sql } = require('../config/database');
-const { isPublicAccessEnabled, PUBLIC_ACCESS_DISABLED_MESSAGE } = require('../config/appSettings');
+const { isPublicAccessEnabled, getAppCatalog, PUBLIC_ACCESS_DISABLED_MESSAGE } = require('../config/appSettings');
 
 const ALL_TRUE_PERMISSIONS = {
   canViewBudget: true,
@@ -51,13 +51,27 @@ const ALL_FALSE_PERMISSIONS = {
 };
 
 const DEFAULT_PERMISSIONS_BY_MODE = {
+  free: {
+    ...ALL_FALSE_PERMISSIONS,
+    canViewPortfolio: true,
+    canViewPortfolioOverview: true,
+    canViewPortfolioTransactions: true,
+    canViewPortfolioTaxes: true,
+    canUseBrokerApiSync: false,
+  },
+  premium: {
+    ...ALL_TRUE_PERMISSIONS,
+    canViewScreener: false,
+    canViewFormulas: false,
+    canEditSystemData: false,
+  },
   fiscus_beta: {
     ...ALL_FALSE_PERMISSIONS,
     canViewPortfolio: true,
     canViewPortfolioOverview: true,
     canViewPortfolioTransactions: true,
     canViewPortfolioTaxes: true,
-    canUseBrokerApiSync: true,
+    canUseBrokerApiSync: false,
   },
   budget_only: {
     ...ALL_FALSE_PERMISSIONS,
@@ -105,7 +119,11 @@ const buildUserPermissions = (roleOrUserObj, strategyMode = 'portfolio_only', ra
   }
 
   let baseMode = DEFAULT_PERMISSIONS_BY_MODE[mode];
-  if (role === 'fiscus_beta') {
+  if (role === 'free') {
+    baseMode = DEFAULT_PERMISSIONS_BY_MODE.free;
+  } else if (role === 'premium') {
+    baseMode = DEFAULT_PERMISSIONS_BY_MODE.premium;
+  } else if (role === 'fiscus_beta') {
     baseMode = DEFAULT_PERMISSIONS_BY_MODE.fiscus_beta;
   } else if (role === 'budget_only') {
     baseMode = DEFAULT_PERMISSIONS_BY_MODE.budget_only;
@@ -226,9 +244,11 @@ const requirePermission = (permissionKey) => async (req, res, next) => {
       return res.status(403).json({ message: 'Gebruiker niet gevonden.' });
     }
     const rawPerms = row.role_permissions_json || row.permissions || null;
-    const effectivePerms = buildUserPermissions(row.role, row.strategy_mode, rawPerms, uid);
-    if (effectivePerms[permissionKey]) {
-      req.userPermissions = effectivePerms;
+    const rolePerms = buildUserPermissions(row.role, row.strategy_mode, rawPerms, uid);
+    const appCatalog = await getAppCatalog();
+    // Niveau 1 (appCatalog) EN Niveau 2 (rol-privileges) moeten beide AAN staan voor niet-admins
+    if (appCatalog[permissionKey] !== false && rolePerms[permissionKey]) {
+      req.userPermissions = rolePerms;
       return next();
     }
     return res.status(403).json({

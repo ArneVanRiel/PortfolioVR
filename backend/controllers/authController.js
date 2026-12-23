@@ -14,6 +14,8 @@ const {
 const {
     isPublicAccessEnabled,
     setPublicAccessEnabled,
+    getAppCatalog,
+    setAppCatalog,
     getAppSettings,
     PUBLIC_ACCESS_DISABLED_MESSAGE
 } = require('../config/appSettings');
@@ -21,35 +23,21 @@ const {
 // In-memory store voor OTP's
 const otpStore = new Map();
 
-// Standaard systeemrollen die automatisch in PF_Roles worden gezet
+// Standaard systeemrollen (opgesplitst per abonnement: Gratis, Premium, Beheerder)
 const SYSTEM_DEFAULT_ROLES = [
     {
-        role_key: 'fiscus_beta',
-        role_name: '🧾 Bèta Belegger (Portfolio & Fiscus)',
-        description: 'Strakke MVP-rol voor externe gebruikers: Overzicht, Transacties (CSV & Broker API) en Belgische Fiscus (TOB, Dividenden & Meerwaardebelasting 2026).',
+        role_key: 'free',
+        role_name: '🆓 Gratis Gebruiker (Standaard)',
+        description: 'Standaard gratis abonnement: Portfolio (Overzicht, Transacties via handmatig/CSV, en Belgische Fiscus & TOB). Geen Broker API-koppeling.',
         is_system: 1,
-        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.fiscus_beta }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.free }
     },
     {
-        role_key: 'budget_only',
-        role_name: '💳 Enkel Budget & Cashflow',
-        description: 'Enkel toegang tot de Budget-module (Overzicht, Cashflow & Rekeningen) en het eigen profiel.',
+        role_key: 'premium',
+        role_name: '⚡ Premium Gebruiker',
+        description: 'Volledig betalend abonnement: alle gebruikers-tabbladen (Portfolio, Budget, Analyse, Strategie), alle deeltabbladen én Broker API-koppelingen. Gebruikers kiezen zelf welke modules zichtbaar zijn.',
         is_system: 1,
-        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.budget_only }
-    },
-    {
-        role_key: 'starter',
-        role_name: '📊 Nieuwe Belegger (Enkel Portfolio)',
-        description: 'Portfolio, transacties, dividenden, groei en belastingen bijhouden (zonder Strategie Builder, Analyse of Dashboard).',
-        is_system: 1,
-        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.portfolio_only }
-    },
-    {
-        role_key: 'pro',
-        role_name: '⚡ Portfolio + Strategie Advies (Black-Box)',
-        description: 'Gebruiker houdt eigen portfolio bij én krijgt koop/verkoop-advies, meldingen en inzage in Aandelen Analyse & Strategie Builder, zonder geheime DCF-formules of screener.',
-        is_system: 1,
-        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.arne_advies }
+        permissions: { ...DEFAULT_PERMISSIONS_BY_MODE.premium }
     },
     {
         role_key: 'admin',
@@ -57,18 +45,6 @@ const SYSTEM_DEFAULT_ROLES = [
         description: 'Volledige inzage in alle pagina\'s, strategieën, screener, backtest, DCF-formules en het beheerderspaneel.',
         is_system: 1,
         permissions: { ...ALL_TRUE_PERMISSIONS }
-    },
-    {
-        role_key: 'demo',
-        role_name: '👁️ Demo Account (Alleen-lezen)',
-        description: 'Alleen-lezen weergave voor demonstratiedoeleinden.',
-        is_system: 1,
-        permissions: {
-            ...DEFAULT_PERMISSIONS_BY_MODE.arne_advies,
-            canViewStrategyBuilder: false,
-            canReceiveStrategyAlerts: false,
-            canUseBrokerApiSync: false,
-        }
     }
 ];
 
@@ -92,9 +68,24 @@ const ensureRolesTableAndColumns = async () => {
                 );
             END;
 
+            IF COL_LENGTH('PF_Roles', 'is_active') IS NULL
+            BEGIN
+                ALTER TABLE PF_Roles ADD is_active BIT NOT NULL DEFAULT 1;
+            END;
+
             IF COL_LENGTH('PF_Users', 'must_change_password') IS NULL
             BEGIN
                 ALTER TABLE PF_Users ADD must_change_password BIT NOT NULL DEFAULT 0;
+            END;
+
+            IF COL_LENGTH('PF_Users', 'enabled_modules_json') IS NULL
+            BEGIN
+                ALTER TABLE PF_Users ADD enabled_modules_json NVARCHAR(MAX) NULL;
+            END;
+
+            IF COL_LENGTH('PF_Users', 'onboarding_completed') IS NULL
+            BEGIN
+                ALTER TABLE PF_Users ADD onboarding_completed BIT NOT NULL DEFAULT 0;
             END;
         `);
 
@@ -139,12 +130,73 @@ const fetchRolesMapFromDb = async () => {
             role_name: r.role_name,
             description: r.description || '',
             permissions: perms,
-            is_system: Boolean(r.is_system)
+            is_system: Boolean(r.is_system),
+            is_active: (r.role_key === 'admin' || r.role_key === 'free') ? true : (r.is_active !== false && r.is_active !== 0)
         };
     });
     const byKey = new Map();
     roles.forEach(r => byKey.set(r.role_key, r));
     return { roles, byKey };
+};
+
+const computeActiveProFeatures = (roles, appCatalog) => {
+    const proMap = {};
+    (roles || []).forEach(r => {
+        if (!r || r.role_key === 'admin' || r.role_key === 'free' || r.is_active === false) return;
+        const rp = r.permissions || {};
+        Object.keys(rp).forEach(k => {
+            if (rp[k] === true && (!appCatalog || appCatalog[k] !== false)) {
+                proMap[k] = true;
+            }
+        });
+    });
+    return proMap;
+};
+
+const DEFAULT_MODULE_ORDER = ['portfolio', 'budget', 'analysis', 'strategy', 'dashboard'];
+
+const DEFAULT_USER_ENABLED_MODULES = {
+    portfolio: true,
+    budget: false,
+    analysis: false,
+    strategy: false,
+    dashboard: false,
+    order: [...DEFAULT_MODULE_ORDER],
+    defaultStart: 'portfolio',
+};
+
+const parseEnabledModules = (rawJson, isAdmin = false) => {
+    if (isAdmin) {
+        return {
+            portfolio: true,
+            budget: true,
+            analysis: true,
+            strategy: true,
+            dashboard: true,
+            order: [...DEFAULT_MODULE_ORDER],
+            defaultStart: 'dashboard',
+        };
+    }
+    if (!rawJson) return { ...DEFAULT_USER_ENABLED_MODULES, order: [...DEFAULT_MODULE_ORDER] };
+    try {
+        const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+        const enabledObj = parsed?.enabled && typeof parsed.enabled === 'object' ? parsed.enabled : parsed;
+        const orderArr = Array.isArray(parsed?.order) && parsed.order.length > 0
+            ? parsed.order.filter(k => DEFAULT_MODULE_ORDER.includes(k))
+            : [...DEFAULT_MODULE_ORDER];
+        DEFAULT_MODULE_ORDER.forEach(k => { if (!orderArr.includes(k)) orderArr.push(k); });
+        return {
+            portfolio: enabledObj?.portfolio !== false,
+            budget: Boolean(enabledObj?.budget),
+            analysis: Boolean(enabledObj?.analysis),
+            strategy: Boolean(enabledObj?.strategy),
+            dashboard: Boolean(enabledObj?.dashboard),
+            order: orderArr,
+            defaultStart: DEFAULT_MODULE_ORDER.includes(parsed?.defaultStart) ? parsed.defaultStart : 'portfolio',
+        };
+    } catch {
+        return { ...DEFAULT_USER_ENABLED_MODULES, order: [...DEFAULT_MODULE_ORDER] };
+    }
 };
 
 const resolvePermissionsForUserRow = async (userRow, rolesByKey = null) => {
@@ -171,11 +223,17 @@ const resolvePermissionsForUserRow = async (userRow, rolesByKey = null) => {
 
     const roleObj = map.get(rawRole) || map.get('starter') || SYSTEM_DEFAULT_ROLES[0];
     const defaultForRole = DEFAULT_PERMISSIONS_BY_MODE[roleObj.role_key] || ALL_FALSE_PERMISSIONS;
-    const perms = {
+    const appCatalog = await getAppCatalog();
+    const rawMerged = {
         ...ALL_FALSE_PERMISSIONS,
         ...defaultForRole,
         ...(roleObj.permissions || {})
     };
+    // Maskeer op Niveau 1 (appCatalog): alles wat de admin als "enkel admin" heeft aangeduid staat voor niet-admins altijd uit
+    const perms = {};
+    Object.keys(rawMerged).forEach((k) => {
+        perms[k] = Boolean(rawMerged[k]) && appCatalog[k] !== false;
+    });
     const derivedMode = (perms.canUseStockStrategy || perms.canUseEtfStrategy || perms.canViewDashboard) ? 'arne_advies' : 'portfolio_only';
 
     return {
@@ -420,6 +478,9 @@ const getMe = async (req, res) => {
         const permissions = resolved.permissions;
         const effectiveUserId = user.id;
 
+        const appCatalog = await getAppCatalog();
+        const { roles: allRoles } = await fetchRolesMapFromDb();
+        const proFeatures = computeActiveProFeatures(allRoles, appCatalog);
         res.json({
             userID: effectiveUserId,
             actualUserId: user.id,
@@ -429,6 +490,10 @@ const getMe = async (req, res) => {
             role_name: resolved.role_name,
             strategy_mode: strategyMode,
             permissions,
+            app_catalog: appCatalog,
+            pro_features: proFeatures,
+            enabled_modules: parseEnabledModules(user.enabled_modules_json, role === 'admin'),
+            onboarding_completed: role === 'admin' ? true : Boolean(user.onboarding_completed),
             must_change_password: Boolean(user.must_change_password),
             default_currency: user.default_currency || 'EUR'
         });
@@ -909,7 +974,7 @@ const createRole = async (req, res) => {
 
 const updateRole = async (req, res) => {
     const { roleKey } = req.params;
-    const { role_name, description, permissions } = req.body;
+    const { role_name, description, permissions, is_active } = req.body;
 
     if (roleKey === 'admin') {
         return res.status(400).json({ message: 'De Beheerder (admin) rol heeft altijd volledige toegang en kan niet worden beperkt.' });
@@ -934,18 +999,23 @@ const updateRole = async (req, res) => {
         };
         const nextName = role_name ? String(role_name).trim() : cur.role_name;
         const nextDesc = description !== undefined ? String(description).trim() : cur.description;
+        const nextIsActive = roleKey === 'free'
+            ? true
+            : (typeof is_active === 'boolean' ? is_active : (cur.is_active !== false && cur.is_active !== 0));
 
         const updReq = new sql.Request();
         updReq.input('key', sql.NVarChar, roleKey);
         updReq.input('name', sql.NVarChar, nextName);
         updReq.input('desc', sql.NVarChar, nextDesc);
         updReq.input('perms', sql.NVarChar(sql.MAX), JSON.stringify(nextPerms));
+        updReq.input('isActive', sql.Bit, nextIsActive ? 1 : 0);
 
         await updReq.query(`
             UPDATE PF_Roles
             SET role_name = @name,
                 description = @desc,
                 permissions_json = @perms,
+                is_active = @isActive,
                 updated_at = GETDATE()
             WHERE role_key = @key
         `);
@@ -964,9 +1034,12 @@ const updateRole = async (req, res) => {
         `);
 
         const { roles } = await fetchRolesMapFromDb();
+        const appCatalog = await getAppCatalog();
+        const proFeatures = computeActiveProFeatures(roles, appCatalog);
         res.json({
             message: `Rechten voor rol "${nextName}" opgeslagen en toegepast op alle gekoppelde gebruikers!`,
-            roles
+            roles,
+            pro_features: proFeatures
         });
     } catch (error) {
         console.error('Fout bij bijwerken rol:', error);
@@ -976,7 +1049,7 @@ const updateRole = async (req, res) => {
 
 const deleteRole = async (req, res) => {
     const { roleKey } = req.params;
-    if (['admin', 'starter', 'pro', 'demo', 'fiscus_beta', 'budget_only'].includes(roleKey)) {
+    if (['admin', 'free', 'premium'].includes(roleKey)) {
         return res.status(400).json({ message: 'Standaard systeemrollen kunnen niet worden verwijderd (je kunt wel hun rechten aanpassen).' });
     }
 
@@ -1443,16 +1516,59 @@ const getAppSettingsHandler = async (req, res) => {
 
 const updateAppSettingsHandler = async (req, res) => {
     try {
-        const { allowPublicAccess } = req.body;
-        if (typeof allowPublicAccess !== 'boolean') {
-            return res.status(400).json({ message: 'Ongeldige waarde voor allowPublicAccess (verwacht boolean).' });
+        const { allowPublicAccess, appCatalog } = req.body;
+        let updatedPublic = null;
+        let updatedCatalog = null;
+
+        if (typeof allowPublicAccess === 'boolean') {
+            updatedPublic = await setPublicAccessEnabled(allowPublicAccess);
         }
-        const updated = await setPublicAccessEnabled(allowPublicAccess);
+        if (appCatalog && typeof appCatalog === 'object') {
+            updatedCatalog = await setAppCatalog(appCatalog);
+            // Overkoepelend: zet alle uitgeschakelde app_catalog-onderdelen ook direct op false bij alle niet-admin rollen
+            try {
+                await ensureRolesTableAndColumns();
+                const rolesRes = await new sql.Request().query("SELECT role_key, permissions_json FROM PF_Roles WHERE role_key != 'admin'");
+                for (const r of (rolesRes.recordset || [])) {
+                    let rp = {};
+                    try { rp = r.permissions_json ? JSON.parse(r.permissions_json) : {}; } catch {}
+                    let changed = false;
+                    Object.keys(updatedCatalog).forEach((k) => {
+                        if (updatedCatalog[k] === false && rp[k]) {
+                            rp[k] = false;
+                            changed = true;
+                        }
+                    });
+                    if (changed) {
+                        const updRoleReq = new sql.Request();
+                        updRoleReq.input('key', sql.NVarChar, r.role_key);
+                        updRoleReq.input('perms', sql.NVarChar(sql.MAX), JSON.stringify(rp));
+                        await updRoleReq.query(`
+                            UPDATE PF_Roles SET permissions_json = @perms, updated_at = GETDATE() WHERE role_key = @key;
+                            UPDATE PF_Users SET permissions = @perms WHERE role = @key AND id != 1;
+                        `);
+                    }
+                }
+            } catch (syncErr) {
+                console.warn('Waarschuwing bij synchroniseren rollen met app_catalog:', syncErr.message);
+            }
+        }
+
+        if (updatedPublic === null && updatedCatalog === null) {
+            return res.status(400).json({ message: 'Geen geldige instellingen opgegeven.' });
+        }
+
+        const latest = await getAppSettings();
+        const { roles: latestRoles } = await fetchRolesMapFromDb();
+        const proFeatures = computeActiveProFeatures(latestRoles, latest.appCatalog);
         res.json({
-            allowPublicAccess: updated,
-            message: updated
-                ? 'Registreren en aanmelden voor gebruikers staat nu AAN.'
-                : 'Registreren en aanmelden staat nu UIT (enkel beheerders kunnen inloggen).'
+            ...latest,
+            pro_features: proFeatures,
+            message: updatedCatalog !== null
+                ? 'App-beschikbaarheid opgeslagen! Enkel ingeschakelde onderdelen zijn nu beschikbaar voor rollen en gebruikers.'
+                : (latest.allowPublicAccess
+                    ? 'Registreren en aanmelden voor gebruikers staat nu AAN.'
+                    : 'Registreren en aanmelden staat nu UIT (enkel beheerders kunnen inloggen).')
         });
     } catch (error) {
         console.error('Fout bij bijwerken app-instellingen:', error);
@@ -1499,27 +1615,27 @@ const publicRegister = async (req, res) => {
         }
 
         const hashedPassword = await bcrypt.hash(cleanPassword, 10);
-        const betaRole = byKey.get('fiscus_beta') || SYSTEM_DEFAULT_ROLES[0];
-        const perms = betaRole.permissions;
+        const freeRole = byKey.get('free') || SYSTEM_DEFAULT_ROLES[0];
+        const perms = freeRole.permissions;
 
         const insertReq = new sql.Request();
         insertReq.input('username', sql.NVarChar, cleanUsername);
         insertReq.input('email', sql.NVarChar, cleanEmail);
         insertReq.input('password', sql.NVarChar, hashedPassword);
-        insertReq.input('role', sql.NVarChar, 'fiscus_beta');
+        insertReq.input('role', sql.NVarChar, 'free');
         insertReq.input('strategy_mode', sql.NVarChar, 'portfolio_only');
         insertReq.input('permissions', sql.NVarChar(sql.MAX), JSON.stringify(perms));
 
         const insertRes = await insertReq.query(`
-            INSERT INTO PF_Users (username, email, password, role, strategy_mode, permissions, is_active, must_change_password, default_currency, created_at)
+            INSERT INTO PF_Users (username, email, password, role, strategy_mode, permissions, is_active, must_change_password, onboarding_completed, default_currency, created_at)
             OUTPUT INSERTED.id
-            VALUES (@username, @email, @password, @role, @strategy_mode, @permissions, 1, 0, 'EUR', GETDATE())
+            VALUES (@username, @email, @password, @role, @strategy_mode, @permissions, 1, 0, 0, 'EUR', GETDATE())
         `);
 
         const newUserId = insertRes.recordset[0]?.id;
         const expiresIn = '30d';
         const token = jwt.sign(
-            { username: cleanUsername, userID: newUserId, actualUserId: newUserId, role: 'fiscus_beta', strategy_mode: 'portfolio_only' },
+            { username: cleanUsername, userID: newUserId, actualUserId: newUserId, role: 'free', strategy_mode: 'portfolio_only' },
             process.env.JWT_SECRET,
             { expiresIn }
         );
@@ -1529,10 +1645,12 @@ const publicRegister = async (req, res) => {
             token,
             username: cleanUsername,
             userID: newUserId,
-            role: 'fiscus_beta',
-            role_name: betaRole.role_name,
+            role: 'free',
+            role_name: freeRole.role_name,
             strategy_mode: 'portfolio_only',
             permissions: perms,
+            enabled_modules: { ...DEFAULT_USER_ENABLED_MODULES, order: [...DEFAULT_MODULE_ORDER] },
+            onboarding_completed: false,
             must_change_password: false,
             default_currency: 'EUR',
             expiresIn
@@ -1540,6 +1658,54 @@ const publicRegister = async (req, res) => {
     } catch (error) {
         console.error('Fout bij publieke registratie:', error);
         res.status(500).json({ message: 'Serverfout bij het aanmaken van je account.' });
+    }
+};
+
+const updateMyModules = async (req, res) => {
+    try {
+        await ensureRolesTableAndColumns();
+        const callerId = Number(req.user?.actualUserId || req.user?.userID);
+        if (!callerId) {
+            return res.status(401).json({ message: 'Niet geautoriseerd.' });
+        }
+
+        const incoming = req.body?.enabled_modules || {};
+        const rawOrder = Array.isArray(incoming.order) ? incoming.order.filter(k => DEFAULT_MODULE_ORDER.includes(k)) : [...DEFAULT_MODULE_ORDER];
+        DEFAULT_MODULE_ORDER.forEach(k => { if (!rawOrder.includes(k)) rawOrder.push(k); });
+        const safeModules = {
+            portfolio: incoming.portfolio !== false,
+            budget: Boolean(incoming.budget),
+            analysis: Boolean(incoming.analysis),
+            strategy: Boolean(incoming.strategy),
+            dashboard: Boolean(incoming.dashboard),
+            order: rawOrder,
+            defaultStart: DEFAULT_MODULE_ORDER.includes(incoming.defaultStart) ? incoming.defaultStart : 'portfolio',
+        };
+        if (!['portfolio', 'budget', 'analysis', 'strategy', 'dashboard'].some(k => safeModules[k])) {
+            safeModules.portfolio = true;
+        }
+        if (!safeModules[safeModules.defaultStart]) {
+            safeModules.defaultStart = ['portfolio', 'budget', 'analysis', 'strategy', 'dashboard'].find(k => safeModules[k]) || 'portfolio';
+        }
+
+        const updReq = new sql.Request();
+        updReq.input('id', sql.Int, callerId);
+        updReq.input('mods', sql.NVarChar(sql.MAX), JSON.stringify(safeModules));
+        await updReq.query(`
+            UPDATE PF_Users
+            SET enabled_modules_json = @mods,
+                onboarding_completed = 1
+            WHERE id = @id
+        `);
+
+        res.json({
+            message: 'Je module-voorkeuren zijn opgeslagen.',
+            enabled_modules: safeModules,
+            onboarding_completed: true
+        });
+    } catch (error) {
+        console.error('Fout bij opslaan module-voorkeuren:', error);
+        res.status(500).json({ message: 'Serverfout bij opslaan van je modules.' });
     }
 };
 
@@ -1552,6 +1718,7 @@ module.exports = {
     getPublicStatus,
     getAppSettingsHandler,
     updateAppSettingsHandler,
+    updateMyModules,
     getProfile, 
     updateProfile, 
     updatePassword, 

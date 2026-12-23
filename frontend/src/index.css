@@ -2,22 +2,46 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --brand-primary: #059669;
+  --brand-primary-hover: #047857;
+  --brand-soft: #ECFDF5;
+  --surface-canvas: #F7F8FA;
+  --ink-primary: #0F172A;
+  --ink-secondary: #475569;
+}
+
 html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto',
     sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* FinTech tabular numbers zodat euro-bedragen altijd strak onder elkaar uitlijnen */
+.tabular-nums,
+.privacy-blur {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Verberg scrollbars op mobiele pill-balken */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New', monospace;
 }

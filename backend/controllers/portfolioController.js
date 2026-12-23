@@ -1693,7 +1693,7 @@ const getCurrentPortfolioHoldings = async (req, res) => {
         COALESCE(NULLIF(t.broker_id, 0), CASE WHEN t.currency = 'USD' THEN 1 ELSE 2 END) AS broker_id,
         COALESCE(b.name, CASE WHEN t.broker_id = 1 OR t.import_source LIKE '%etoro%' THEN 'Etoro' WHEN t.broker_id = 2 OR t.import_source LIKE '%degiro%' THEN 'Degiro' WHEN t.currency = 'USD' THEN 'Etoro' ELSE 'Degiro' END) AS broker_name,
         t.transaction_type, t.quantity, t.price, t.currency, t.taxes, t.purchase_time,
-        s.ticker_symbol AS ticker, s.name,
+        s.ticker_symbol AS ticker, s.name, s.isin, s.tob_rate,
         CASE WHEN UPPER(ISNULL(at.type_name, '')) IN ('STOCK', 'STOCKS', 'EQUITY') THEN 'Stocks' WHEN UPPER(ISNULL(at.type_name, '')) IN ('ETF', 'ETFS', 'FUND') THEN 'ETF' ELSE ISNULL(at.type_name, 'Stocks') END AS asset_type
       FROM PF_transactions t
       LEFT JOIN Stocks s ON t.aandeel_id = s.aandeel_id
@@ -1749,6 +1749,8 @@ const getCurrentPortfolioHoldings = async (req, res) => {
           aandeel_id: sid,
           ticker: tx.ticker,
           name: tx.name,
+          isin: tx.isin || null,
+          tob_rate: tx.tob_rate !== undefined && tx.tob_rate !== null ? Number(tx.tob_rate) : null,
           asset_type: tx.asset_type,
           lastTxPrice: Number(tx.price || 0),
           lastTxCurrency: tx.currency,
@@ -1866,6 +1868,8 @@ const getCurrentPortfolioHoldings = async (req, res) => {
         aandeel_id: s.aandeel_id,
         ticker: s.ticker,
         name: s.name,
+        isin: s.isin,
+        tob_rate: s.tob_rate,
         asset_type: s.asset_type,
         quantity: Number(totQty.toFixed(5)),
         fx_rate: fxRate,
@@ -2375,7 +2379,7 @@ const getTransactions = async (req, res) => {
             WHERE currency_pair = 'EURUSD' AND date <= '2025-12-31' 
             ORDER BY date DESC
         )
-        SELECT t.*, s.ticker_symbol, s.name as stock_name, s.isin, at.type_name as asset_type,
+        SELECT t.*, s.ticker_symbol, s.name as stock_name, s.isin, s.tob_rate, at.type_name as asset_type,
                COALESCE(b.name, CASE WHEN t.broker_id = 1 OR t.import_source LIKE '%etoro%' THEN 'Etoro' WHEN t.broker_id = 2 OR t.import_source LIKE '%degiro%' THEN 'Degiro' WHEN t.currency = 'USD' THEN 'Etoro' ELSE 'Degiro' END) as broker_name,
                er.rate as historical_exchange_rate,
                p2025.closing_price as baseline_price_2025,

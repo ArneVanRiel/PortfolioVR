@@ -10,6 +10,7 @@ const {
     getPublicStatus,
     getAppSettingsHandler,
     updateAppSettingsHandler,
+    updateMyModules,
     getProfile, 
     updateProfile, 
     updatePassword, 
@@ -44,9 +45,10 @@ router.post('/provider/login', loginProvider);
 router.get('/app-settings', verifyToken, requireAdmin, getAppSettingsHandler);
 router.put('/app-settings', verifyToken, requireAdmin, updateAppSettingsHandler);
 
-// Actuele sessie & rechten van ingelogde gebruiker
+// Actuele sessie, rechten & eigen module-voorkeuren van ingelogde gebruiker
 router.get('/me', verifyToken, getMe);
 router.put('/mode', verifyToken, blockDemoWrites, updateMyStrategyMode);
+router.put('/modules', verifyToken, blockDemoWrites, updateMyModules);
 
 // Beveiligde koppeling endpoints (eigen profiel)
 router.post('/google/link', verifyToken, blockDemoWrites, linkGoogle);

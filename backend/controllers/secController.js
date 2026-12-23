@@ -1,6 +1,8 @@
 // controllers/secController.js
 const { sql } = require('../config/database');
 const axios = require('axios');
+const { inferDefaultTobRate } = require('../config/tobCatalog');
+const { getEffectiveUserId, isAdminUser } = require('../middleware/authMiddleware');
 const { fetchAndStorePricesForStock } = require('./portfolioController');
 
 /**
@@ -252,17 +254,25 @@ const ensureStockFromGlobal = async (req, res) => {
       });
     }
 
+    const inferredTob = inferDefaultTobRate({
+      assetTypeId: Number(asset_type_id) || 1,
+      assetTypeName: quoteType || '',
+      ticker: cleanTicker,
+      isin: cleanIsin,
+    });
+
     const insertReq = new sql.Request();
     insertReq.input('ticker', sql.NVarChar, cleanTicker);
     insertReq.input('name', sql.NVarChar, cleanName);
     insertReq.input('isin', sql.NVarChar, cleanIsin);
     insertReq.input('asset_type_id', sql.Int, Number(asset_type_id) || 1);
     insertReq.input('exchange_id', sql.Int, resolvedExchangeId || 1);
+    insertReq.input('tob_rate', sql.Decimal(6, 4), inferredTob.rate);
 
     const insRes = await insertReq.query(`
-      INSERT INTO Stocks (ticker_symbol, name, isin, asset_type_id, stock_exchange_id, inWatchlist, inIdealePortfolio)
-      OUTPUT INSERTED.aandeel_id AS stock_id, INSERTED.ticker_symbol AS ticker, INSERTED.name, INSERTED.isin, INSERTED.asset_type_id, INSERTED.stock_exchange_id
-      VALUES (@ticker, @name, @isin, @asset_type_id, @exchange_id, 0, 0)
+      INSERT INTO Stocks (ticker_symbol, name, isin, asset_type_id, stock_exchange_id, inWatchlist, inIdealePortfolio, tob_rate)
+      OUTPUT INSERTED.aandeel_id AS stock_id, INSERTED.ticker_symbol AS ticker, INSERTED.name, INSERTED.isin, INSERTED.asset_type_id, INSERTED.stock_exchange_id, INSERTED.tob_rate
+      VALUES (@ticker, @name, @isin, @asset_type_id, @exchange_id, 0, 0, @tob_rate)
     `);
 
     const newStock = insRes.recordset[0];
@@ -295,17 +305,25 @@ const createStock = async (req, res) => {
       ? Number(stock_exchange_id)
       : await resolveOrCreateStockExchangeId(exchange_raw || '', cleanTicker, Number(asset_type_id) === 3 ? 'CRYPTOCURRENCY' : '');
 
+    const cleanIsin = isin && String(isin).trim() ? String(isin).trim().toUpperCase() : null;
+    const inferredTob = inferDefaultTobRate({
+      assetTypeId: Number(asset_type_id) || 1,
+      ticker: cleanTicker,
+      isin: cleanIsin,
+    });
+
     const request = new sql.Request();
     const insRes = await request
       .input('name', sql.NVarChar, String(name).trim())
       .input('ticker_symbol', sql.NVarChar, cleanTicker)
       .input('stock_exchange_id', sql.Int, resolvedExchangeId || 1)
       .input('asset_type_id', sql.Int, asset_type_id)
-      .input('isin', sql.NVarChar, isin && String(isin).trim() ? String(isin).trim().toUpperCase() : null)
+      .input('isin', sql.NVarChar, cleanIsin)
+      .input('tob_rate', sql.Decimal(6, 4), inferredTob.rate)
       .query(`
-        INSERT INTO Stocks (name, ticker_symbol, stock_exchange_id, asset_type_id, isin, inWatchlist, inIdealePortfolio)
+        INSERT INTO Stocks (name, ticker_symbol, stock_exchange_id, asset_type_id, isin, inWatchlist, inIdealePortfolio, tob_rate)
         OUTPUT INSERTED.aandeel_id AS stock_id
-        VALUES (@name, @ticker_symbol, @stock_exchange_id, @asset_type_id, @isin, 0, 0)
+        VALUES (@name, @ticker_symbol, @stock_exchange_id, @asset_type_id, @isin, 0, 0, @tob_rate)
       `);
 
     const newId = insRes.recordset?.[0]?.stock_id;
@@ -372,6 +390,131 @@ const deleteStock = async (req, res) => {
   }
 };
 
+const ALLOWED_TOB_RATES = [0, 0.0012, 0.0035, 0.0132];
+const PEER_CONSENSUS_THRESHOLD = 3;
+
+const ensureTobSuggestionsTable = async () => {
+  await new sql.Request().query(`
+    IF OBJECT_ID('PF_TobRateSuggestions', 'U') IS NULL
+    BEGIN
+      CREATE TABLE PF_TobRateSuggestions (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        aandeel_id INT NOT NULL,
+        user_id INT NOT NULL,
+        suggested_rate DECIMAL(6, 4) NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT GETDATE(),
+        updated_at DATETIME NOT NULL DEFAULT GETDATE(),
+        CONSTRAINT UQ_TobSuggestion_UserStock UNIQUE (aandeel_id, user_id)
+      );
+    END;
+  `);
+};
+
+// Peer-verificatie voor TOB-tarieven:
+// - Admin: past direct globaal aan in Stocks.tob_rate
+// - Gewone gebruiker: slaat stem op; bij 3 verschillende gebruikers met hetzelfde tarief wordt Stocks.tob_rate automatisch voor iedereen bijgewerkt!
+const submitTobSuggestion = async (req, res) => {
+  const stockId = Number(req.params.id);
+  const rawRate = Number(req.body?.rate);
+  const userId = getEffectiveUserId(req);
+
+  if (!stockId || !ALLOWED_TOB_RATES.some(r => Math.abs(r - rawRate) < 0.00005)) {
+    return res.status(400).json({ message: 'Ongeldig TOB-tarief. Kies uit 0%, 0,12%, 0,35% of 1,32%.' });
+  }
+
+  const cleanRate = ALLOWED_TOB_RATES.find(r => Math.abs(r - rawRate) < 0.00005);
+
+  try {
+    await ensureTobSuggestionsTable();
+
+    // Admin past altijd direct globaal aan voor het hele platform
+    if (isAdminUser(req)) {
+      await new sql.Request()
+        .input('id', sql.Int, stockId)
+        .input('rate', sql.Decimal(6, 4), cleanRate)
+        .query('UPDATE Stocks SET tob_rate = @rate WHERE aandeel_id = @id');
+
+      return res.json({
+        promoted: true,
+        rate: cleanRate,
+        votesCount: PEER_CONSENSUS_THRESHOLD,
+        message: `TOB-tarief globaal bijgewerkt naar ${(cleanRate * 100).toFixed(2).replace('.', ',')}% voor alle gebruikers.`,
+      });
+    }
+
+    // Sla de stem/bevestiging van deze gebruiker op
+    await new sql.Request()
+      .input('stockId', sql.Int, stockId)
+      .input('userId', sql.Int, userId)
+      .input('rate', sql.Decimal(6, 4), cleanRate)
+      .query(`
+        IF EXISTS (SELECT 1 FROM PF_TobRateSuggestions WHERE aandeel_id = @stockId AND user_id = @userId)
+          UPDATE PF_TobRateSuggestions SET suggested_rate = @rate, updated_at = GETDATE() WHERE aandeel_id = @stockId AND user_id = @userId
+        ELSE
+          INSERT INTO PF_TobRateSuggestions (aandeel_id, user_id, suggested_rate) VALUES (@stockId, @userId, @rate)
+      `);
+
+    // Tel hoeveel unieke gebruikers exact dit tarief bevestigen
+    const countRes = await new sql.Request()
+      .input('stockId', sql.Int, stockId)
+      .input('rate', sql.Decimal(6, 4), cleanRate)
+      .query(`
+        SELECT COUNT(DISTINCT user_id) AS votes
+        FROM PF_TobRateSuggestions
+        WHERE aandeel_id = @stockId AND suggested_rate = @rate
+      `);
+
+    const votesCount = Number(countRes.recordset?.[0]?.votes || 1);
+    let promoted = false;
+
+    if (votesCount >= PEER_CONSENSUS_THRESHOLD) {
+      await new sql.Request()
+        .input('id', sql.Int, stockId)
+        .input('rate', sql.Decimal(6, 4), cleanRate)
+        .query('UPDATE Stocks SET tob_rate = @rate WHERE aandeel_id = @id');
+      promoted = true;
+    }
+
+    return res.json({
+      promoted,
+      rate: cleanRate,
+      votesCount,
+      votesNeeded: PEER_CONSENSUS_THRESHOLD,
+      message: promoted
+        ? `Community-bevestiging bereikt (${votesCount}/${PEER_CONSENSUS_THRESHOLD})! Tarief ${(cleanRate * 100).toFixed(2).replace('.', ',')}% is nu globaal voor iedereen bijgewerkt.`
+        : `Aangepast voor jouw overzicht! Je bevestiging (${votesCount}/${PEER_CONSENSUS_THRESHOLD}) helpt om het tarief voor alle gebruikers te verifiëren.`,
+    });
+  } catch (error) {
+    console.error('Fout bij opslaan TOB-voorstel:', error);
+    res.status(500).json({ message: 'Kon TOB-tarief niet opslaan.' });
+  }
+};
+
+const getTobSuggestions = async (req, res) => {
+  try {
+    await ensureTobSuggestionsTable();
+    const result = await new sql.Request().query(`
+      SELECT
+        s.aandeel_id,
+        s.ticker_symbol AS ticker,
+        s.name,
+        s.isin,
+        s.tob_rate AS current_rate,
+        ts.suggested_rate,
+        COUNT(DISTINCT ts.user_id) AS votes
+      FROM PF_TobRateSuggestions ts
+      INNER JOIN Stocks s ON s.aandeel_id = ts.aandeel_id
+      WHERE ISNULL(s.tob_rate, 0.0035) != ts.suggested_rate
+      GROUP BY s.aandeel_id, s.ticker_symbol, s.name, s.isin, s.tob_rate, ts.suggested_rate
+      ORDER BY votes DESC, s.ticker_symbol ASC
+    `);
+    res.json(result.recordset || []);
+  } catch (error) {
+    console.error('Fout bij ophalen TOB-voorstellen:', error);
+    res.status(500).json({ message: 'Kon TOB-voorstellen niet ophalen.' });
+  }
+};
+
 module.exports = {
   getAllStocks,
   createStock,
@@ -379,5 +522,7 @@ module.exports = {
   deleteStock,
   searchGlobalTickers,
   ensureStockFromGlobal,
-  resolveOrCreateStockExchangeId
+  resolveOrCreateStockExchangeId,
+  submitTobSuggestion,
+  getTobSuggestions
 };

@@ -2,6 +2,20 @@ import React, { useState, useEffect, useCallback } from 'react';
 import http from '../../http-common';
 import toast from 'react-hot-toast';
 import AvailableBalance from '../dashboard/AvailableBalance';
+import { isForeignBroker, readCapDeclaredBrokers, saveCapDeclaredBrokers } from '../../components/ui/CapReminderModal';
+
+const isDefaultManualTobBroker = (brokerName) => {
+  const b = String(brokerName || '').toLowerCase();
+  return (
+    b.includes('etoro') ||
+    b.includes('trading 212') ||
+    b.includes('trading212') ||
+    b.includes('ibkr') ||
+    b.includes('interactive brokers') ||
+    b.includes('freedom24') ||
+    b.includes('trade republic')
+  );
+};
 
 const PortfolioSettings = () => {
   const [currency, setCurrency] = useState('EUR');
@@ -19,7 +33,72 @@ const PortfolioSettings = () => {
   const [updatingMode, setUpdatingMode] = useState(false);
 
   const userId = localStorage.getItem('userID') || 1;
-  const isAdmin = Number(userId) === 1 || role === 'admin';
+  const isRealAdmin = Number(userId) === 1 || role === 'admin';
+  const isPreview = isRealAdmin && Boolean(localStorage.getItem('admin_preview_role'));
+  const isAdmin = isRealAdmin && !isPreview;
+
+  const canViewBudget = (() => {
+    if (isAdmin) return true;
+    try {
+      const raw = isPreview ? localStorage.getItem('admin_preview_permissions') : localStorage.getItem('user_permissions');
+      const perms = raw ? JSON.parse(raw) : {};
+      return Boolean(perms.canViewBudget);
+    } catch {
+      return false;
+    }
+  })();
+
+  const [userBrokers, setUserBrokers] = useState([]);
+  const [capDeclaredMap, setCapDeclaredMap] = useState(readCapDeclaredBrokers);
+  const [brokerAutoTobOverrides, setBrokerAutoTobOverrides] = useState(() => {
+    try {
+      const raw = localStorage.getItem(`broker_auto_tob_overrides_${userId}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const getBrokerAutoTob = (brokerName) => {
+    const key = String(brokerName || '').trim().toLowerCase();
+    if (brokerAutoTobOverrides[key] !== undefined) return Boolean(brokerAutoTobOverrides[key]);
+    return !isDefaultManualTobBroker(brokerName);
+  };
+
+  const toggleBrokerAutoTob = (brokerName) => {
+    const key = String(brokerName || '').trim().toLowerCase();
+    if (!key) return;
+    setBrokerAutoTobOverrides((prev) => {
+      const currentAuto = prev[key] !== undefined ? Boolean(prev[key]) : !isDefaultManualTobBroker(brokerName);
+      const next = { ...prev, [key]: !currentAuto };
+      try {
+        localStorage.setItem(`broker_auto_tob_overrides_${userId}`, JSON.stringify(next));
+        window.dispatchEvent(new Event('brokerAutoTobUpdated'));
+      } catch {}
+      toast.success(
+        !currentAuto
+          ? `${brokerName}: broker houdt TOB automatisch in (uitgesloten van DivTax).`
+          : `${brokerName}: TOB zelf aangeven via DivTax.`
+      );
+      return next;
+    });
+  };
+
+  const toggleCapDeclared = (brokerName) => {
+    const key = String(brokerName || '').trim().toLowerCase();
+    if (!key) return;
+    const currentlyDeclared = Boolean(capDeclaredMap[key]);
+    if (!currentlyDeclared) {
+      const ok = window.confirm(
+        `Bevestig je dat je jouw buitenlandse rekening bij ${brokerName} al officieel hebt gemeld bij het Centraal Aanspreekpunt (CAP) van de Nationale Bank (cappcc.nbb.be)?`
+      );
+      if (!ok) return;
+    }
+    const next = { ...capDeclaredMap, [key]: !currentlyDeclared };
+    setCapDeclaredMap(next);
+    saveCapDeclaredBrokers(next);
+    toast.success(next[key] ? `${brokerName} bevestigd als gemeld bij NBB (CAP).` : `${brokerName} teruggezet op 'Nog niet gemeld'.`);
+  };
 
   const fetchSettings = useCallback(async () => {
     try {
@@ -59,7 +138,21 @@ const PortfolioSettings = () => {
 
   useEffect(() => {
     fetchSettings();
-  }, [fetchSettings]);
+    // Haal de gebruikte brokers uit de transacties van deze gebruiker op voor CAP & TOB-inhouding
+    http.get(`/portfolio/transactions?userId=${userId}&period=All`)
+      .then((res) => {
+        const seen = new Map();
+        (res.data || []).forEach((t) => {
+          const name = String(t.broker_name || (Number(t.broker_id) === 1 ? 'eToro' : '')).trim();
+          if (!name || name.toLowerCase() === 'onbekend') return;
+          const key = name.toLowerCase();
+          if (!seen.has(key)) seen.set(key, { name, txCount: 0 });
+          seen.get(key).txCount += 1;
+        });
+        setUserBrokers(Array.from(seen.values()).sort((a, b) => b.txCount - a.txCount));
+      })
+      .catch(() => {});
+  }, [fetchSettings, userId]);
 
   const handleSavePortfolioSettings = async (e) => {
     e.preventDefault();
@@ -108,25 +201,161 @@ const PortfolioSettings = () => {
     return <div className="p-8 text-center text-gray-500">Portfolio-instellingen laden...</div>;
   }
 
+  const foreignBrokers = userBrokers.filter((b) => isForeignBroker(b.name));
+
   return (
     <div className="space-y-6 max-w-6xl mx-auto pb-12">
       {/* Pagina Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2.5">
-            <i className="ph-fill ph-sliders text-blue-600"></i>
-            Portfolio-instellingen
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2.5">
+            <i className="ph-fill ph-sliders text-emerald-600"></i>
+            Beleggingsinstellingen
           </h1>
-          <p className="text-sm text-gray-500 mt-1">
-            Beheer hier jouw persoonlijke valuta, broker- &amp; orderinstellingen en beschikbaar cash vermogen.
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            Beheer hier jouw broker-instellingen voor Belgische belastingen (CAP &amp; TOB), valuta en ordervoorkeuren.
           </p>
         </div>
       </div>
 
-      {/* 1. Financiën & Beschikbaar Vermogen (Persoonlijk Cashbeheer) */}
-      <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-        <AvailableBalance />
+      {/* 1. Belgische Belastingen: CAP (NBB) & Broker TOB-inhouding */}
+      <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+              <i className="ph-fill ph-bank text-emerald-600 text-xl"></i>
+              <span>Belgische Belastingen: CAP (NBB) &amp; Broker TOB</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Stel eenmalig per broker in of je rekening al bij de Nationale Bank gemeld is en of de broker jouw TOB automatisch inhoudt.
+            </p>
+          </div>
+          <a
+            href="https://cappcc.nbb.be/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs text-center shrink-0 transition-all"
+          >
+            NBB CAP-portaal openen ↗
+          </a>
+        </div>
+
+        {/* Deel A: CAP-melding buitenlandse rekeningen */}
+        <div className="space-y-2.5">
+          <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+            Buitenlandse Rekeningen (Eenmalige CAP-melding bij NBB)
+          </div>
+          {foreignBrokers.length === 0 ? (
+            <p className="text-xs text-slate-500 bg-[#F7F8FA] p-3.5 rounded-xl border border-slate-200/80">
+              Nog geen buitenlandse brokers gedetecteerd in je transacties. Zodra je transacties toevoegt van bv. eToro, DEGIRO, Trading 212 of IBKR, kun je hier je CAP-melding afvinken.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {foreignBrokers.map((b) => {
+                const key = b.name.toLowerCase();
+                const declared = Boolean(capDeclaredMap[key]);
+                return (
+                  <div
+                    key={b.name}
+                    className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                      declared ? 'bg-emerald-50/40 border-emerald-200' : 'bg-amber-50/40 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900">{b.name}</div>
+                        <span className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          declared
+                            ? 'bg-emerald-100/80 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-100/80 text-amber-900 border-amber-200'
+                        }`}>
+                          {declared ? '✓ Gemeld bij NBB (CAP)' : '⚠ Nog niet gemeld'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {!declared && (
+                        <a
+                          href="https://cappcc.nbb.be/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700 text-center transition-colors"
+                        >
+                          Meld bij NBB ↗
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleCapDeclared(b.name)}
+                        className={`flex-1 py-1.5 px-3 rounded-xl text-[11px] font-bold border transition-colors ${
+                          declared
+                            ? 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50 hover:text-slate-700'
+                            : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 shadow-2xs'
+                        }`}
+                      >
+                        {declared ? 'Ongedaan maken' : 'Markeer als gemeld'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Deel B: TOB-inhouding per broker */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-100">
+          <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+            Beurstaks (TOB) per Broker: Automatisch ingehouden vs. Zelf aangeven
+          </div>
+          {userBrokers.length === 0 ? (
+            <p className="text-xs text-slate-500 bg-[#F7F8FA] p-3.5 rounded-xl border border-slate-200/80">
+              Zodra je transacties in je grootboek staan, kun je hier per broker kiezen of deze de TOB zelf inhoudt (bv. Bolero, DEGIRO standaard) of dat je deze zelf aangeeft via DivTax (bv. eToro, Trading 212, IBKR).
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {userBrokers.map((b) => {
+                const isAuto = getBrokerAutoTob(b.name);
+                return (
+                  <div
+                    key={b.name}
+                    className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-2.5 ${
+                      isAuto ? 'bg-[#F7F8FA] border-slate-200' : 'bg-amber-50/40 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900">{b.name}</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">{b.txCount} transacties</div>
+                      </div>
+                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                        isAuto ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                      }`}>
+                        {isAuto ? '✓ Broker houdt in' : '⚠ Zelf aangeven'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleBrokerAutoTob(b.name)}
+                      className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition-colors"
+                    >
+                      {isAuto ? 'Wijzig naar: Zelf aangeven' : 'Wijzig naar: Broker houdt in'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* 2. Financiën & Beschikbaar Vermogen (enkel als gebruiker Budget-toegang heeft) */}
+      {canViewBudget && (
+        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
+          <AvailableBalance />
+        </div>
+      )}
 
       {/* 2. Valuta, Broker & Order Instellingen Formulier */}
       <form onSubmit={handleSavePortfolioSettings} className="space-y-6">
@@ -290,11 +519,11 @@ const PortfolioSettings = () => {
             </div>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-gray-100 flex justify-end">
+          <div className="mt-6 pt-4 border-t border-slate-100 flex justify-end">
             <button
               type="submit"
               disabled={saving}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl transition-all shadow-sm flex items-center gap-2 disabled:opacity-50"
+              className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl transition-all shadow-sm flex items-center gap-2 disabled:opacity-50"
             >
               <i className="ph-bold ph-floppy-disk"></i>
               {saving ? 'Opslaan...' : 'Instellingen Opslaan'}
@@ -303,8 +532,9 @@ const PortfolioSettings = () => {
         </div>
       </form>
 
-      {/* 3. Gebruiksmodus (Modus 1 vs Modus 2) */}
-      <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+      {/* 3. Gebruiksmodus (enkel voor Admin) */}
+      {isAdmin && (
+      <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/80">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 mb-4 border-b pb-3">
           <div>
             <h2 className="text-xl font-bold text-gray-900">Mijn Gebruiksmodus</h2>
@@ -375,6 +605,7 @@ const PortfolioSettings = () => {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

@@ -44,7 +44,27 @@ const fmtDate = (iso) => {
 const FeedbackModal = ({ show, onCancel }) => {
     const userId = Number(localStorage.getItem('userID')) || 0;
     const role = localStorage.getItem('role') || 'user';
-    const isAdmin = userId === 1 || role === 'admin';
+    const isRealAdmin = userId === 1 || role === 'admin';
+    const isPreviewMode = isRealAdmin && Boolean(localStorage.getItem('admin_preview_role'));
+    const isAdmin = isRealAdmin && !isPreviewMode;
+
+    const effectivePerms = useMemo(() => {
+        if (isAdmin) return {
+            canViewPortfolio: true,
+            canViewBudget: true,
+            canViewAnalysis: true,
+            canViewStrategyBuilder: true,
+            canViewDashboard: true,
+        };
+        try {
+            const raw = isPreviewMode
+                ? localStorage.getItem('admin_preview_permissions')
+                : localStorage.getItem('user_permissions');
+            return raw ? JSON.parse(raw) : { canViewPortfolio: true };
+        } catch {
+            return { canViewPortfolio: true };
+        }
+    }, [isAdmin, isPreviewMode, show]);
 
     const [ideas, setIdeas]           = useState([]);
     const [searchTerm, setSearchTerm] = useState('');
@@ -59,10 +79,19 @@ const FeedbackModal = ({ show, onCancel }) => {
     const [newCat, setNewCat]             = useState('Algemeen');
     const [isSubmitting, setIsSubmitting] = useState(false);
 
-    // Categories
-    const categories = isAdmin
-        ? ALL_CATEGORIES
-        : ALL_CATEGORIES.filter(c => c !== 'Beheerder');
+    // Enkel categorieën tonen die horen bij de tabbladen waartoe de gebruiker toegang heeft
+    const categories = useMemo(() => {
+        if (isAdmin) return ALL_CATEGORIES;
+        return ALL_CATEGORIES.filter((c) => {
+            if (c === 'Algemeen') return true;
+            if (c === 'Portfolio' || c === 'Belastingen') return effectivePerms.canViewPortfolio !== false;
+            if (c === 'Dashboard') return Boolean(effectivePerms.canViewDashboard);
+            if (c === 'Analyse' || c === 'Screener') return Boolean(effectivePerms.canViewAnalysis);
+            if (c === 'Strategie Studio') return Boolean(effectivePerms.canViewStrategyBuilder);
+            if (c === 'Beheerder') return false;
+            return false;
+        });
+    }, [isAdmin, effectivePerms]);
 
     const visibleTabs = STATUS_TABS.filter(t => isAdmin || !t.adminOnly);
 
@@ -91,6 +120,7 @@ const FeedbackModal = ({ show, onCancel }) => {
     const filteredIdeas = useMemo(() => {
         return ideas.filter(idea => {
             if (idea.category === 'Beheerder' && !isAdmin) return false;
+            if (!isAdmin && idea.category && !categories.includes(idea.category)) return false;
             if ((idea.status === 'rejected' || idea.status === 'pending') && !isAdmin && Number(idea.created_by) !== userId) {
                 return false;
             }
@@ -104,7 +134,7 @@ const FeedbackModal = ({ show, onCancel }) => {
                 (idea.creator_name && idea.creator_name.toLowerCase().includes(q))
             );
         });
-    }, [ideas, searchTerm, catFilter, isAdmin, userId]);
+    }, [ideas, searchTerm, catFilter, isAdmin, userId, categories]);
 
     // ── Groeperen & sorteren ──────────────────────────────────────────────────
     const grouped = useMemo(() => {

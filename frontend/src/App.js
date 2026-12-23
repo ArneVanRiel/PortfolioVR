@@ -14,6 +14,9 @@ import PortfolioSettings from './features/settings/PortfolioSettings.js';
 import Profile from './features/profile/Profile.js';
 import LoginPageTest from './features/auth/components/loginTest.js';
 import MicrosoftCallback from './features/auth/components/MicrosoftCallback.js';
+import LandingPage from './pages/LandingPage.js';
+import ModuleOnboardingModal from './components/ui/ModuleOnboardingModal.js';
+import { BrandLogoMark } from './components/ui/BrandVisuals.js';
 
 import SearchModal from './components/ui/SearchModal.js';
 import FeedbackModal from './components/ui/FeedbackModal.js';
@@ -72,6 +75,23 @@ const MobileBottomLink = ({ to, iconClass, children, isActive, onClick }) => {
   );
 };
 
+const applyAppCatalogMask = (perms) => {
+  try {
+    const rawCat = localStorage.getItem('app_catalog');
+    if (!rawCat) return perms;
+    const cat = JSON.parse(rawCat);
+    const masked = { ...perms };
+    Object.keys(cat).forEach((k) => {
+      if (cat[k] === false) {
+        masked[k] = false;
+      }
+    });
+    return masked;
+  } catch {
+    return perms;
+  }
+};
+
 const getStoredPermissions = () => {
   const uid = Number(localStorage.getItem('userID'));
   const role = localStorage.getItem('role') || 'starter';
@@ -81,9 +101,10 @@ const getStoredPermissions = () => {
   if (isRealAdmin && previewRole) {
     try {
       const previewPerms = localStorage.getItem('admin_preview_permissions');
-      if (previewPerms) return JSON.parse(previewPerms);
+      if (previewPerms) return applyAppCatalogMask(JSON.parse(previewPerms));
     } catch (e) { }
-    return {
+    return applyAppCatalogMask({
+      canViewBudget: false,
       canViewDashboard: false,
       canViewPortfolio: true,
       canUseStockStrategy: false,
@@ -94,7 +115,7 @@ const getStoredPermissions = () => {
       canViewFormulas: false,
       canEditSystemData: false,
       canReceiveStrategyAlerts: false,
-    };
+    });
   }
 
   if (isRealAdmin) {
@@ -116,7 +137,7 @@ const getStoredPermissions = () => {
     const raw = localStorage.getItem('user_permissions');
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
+      return applyAppCatalogMask({
         canViewBudget: false,
         canViewDashboard: false,
         canViewPortfolio: true,
@@ -129,10 +150,10 @@ const getStoredPermissions = () => {
         canEditSystemData: false,
         canReceiveStrategyAlerts: false,
         ...parsed
-      };
+      });
     }
   } catch (e) { }
-  return {
+  return applyAppCatalogMask({
     canViewBudget: false,
     canViewDashboard: false,
     canViewPortfolio: true,
@@ -144,7 +165,7 @@ const getStoredPermissions = () => {
     canViewFormulas: false,
     canEditSystemData: false,
     canReceiveStrategyAlerts: false,
-  };
+  });
 };
 
 function App() {
@@ -154,6 +175,31 @@ function App() {
   const [previewRole, setPreviewRole] = useState(() => localStorage.getItem('admin_preview_role') || '');
   const [previewRoleName, setPreviewRoleName] = useState(() => localStorage.getItem('admin_preview_role_name') || 'Nieuwe Belegger');
   const [mustChangePassword, setMustChangePassword] = useState(() => localStorage.getItem('must_change_password') === 'true');
+  const [enabledModules, setEnabledModules] = useState(() => {
+    try {
+      const raw = localStorage.getItem('enabled_modules');
+      return raw ? JSON.parse(raw) : { portfolio: true, budget: false, analysis: false, strategy: false, dashboard: false };
+    } catch {
+      return { portfolio: true, budget: false, analysis: false, strategy: false, dashboard: false };
+    }
+  });
+  const [appCatalog, setAppCatalog] = useState(() => {
+    try {
+      const raw = localStorage.getItem('app_catalog');
+      return raw ? JSON.parse(raw) : { canViewPortfolio: true, canViewBudget: false, canViewAnalysis: false, canViewStrategyBuilder: false, canViewDashboard: false };
+    } catch {
+      return { canViewPortfolio: true, canViewBudget: false, canViewAnalysis: false, canViewStrategyBuilder: false, canViewDashboard: false };
+    }
+  });
+  const [proFeatures, setProFeatures] = useState(() => {
+    try {
+      const raw = localStorage.getItem('pro_features');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [showModuleOnboarding, setShowModuleOnboarding] = useState(false);
 
   const isDemo = userRole === 'demo';
   const isRealAdmin = userID === 1 || userRole === 'admin';
@@ -163,6 +209,7 @@ function App() {
 
   const [activeTab, setActiveTab] = useState('');
   const [activePortfolioTab, setActivePortfolioTab] = useState(() => localStorage.getItem('portfolioActiveTab') || 'common');
+  const [hasFiscusAlert, setHasFiscusAlert] = useState(() => localStorage.getItem('fiscus_has_alert') === 'true');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [isSidebarPinned, setIsSidebarPinned] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -179,18 +226,34 @@ function App() {
       try {
         const res = await http.get('/auth/me');
         if (res.data) {
-          const { userID: uid, role, strategy_mode, permissions: perms, username, default_currency, must_change_password } = res.data;
+          const { userID: uid, role, strategy_mode, permissions: perms, username, default_currency, must_change_password, enabled_modules, onboarding_completed, app_catalog, pro_features } = res.data;
           localStorage.setItem('userID', uid);
           localStorage.setItem('role', role);
           if (username) localStorage.setItem('username', username);
           if (strategy_mode) localStorage.setItem('strategy_mode', strategy_mode);
           if (default_currency) localStorage.setItem('preferred_currency', default_currency);
           if (perms) localStorage.setItem('user_permissions', JSON.stringify(perms));
+          if (app_catalog) {
+            localStorage.setItem('app_catalog', JSON.stringify(app_catalog));
+            setAppCatalog(app_catalog);
+          }
+          if (pro_features) {
+            localStorage.setItem('pro_features', JSON.stringify(pro_features));
+            setProFeatures(pro_features);
+          }
+          if (enabled_modules) {
+            localStorage.setItem('enabled_modules', JSON.stringify(enabled_modules));
+            setEnabledModules(enabled_modules);
+          }
+          localStorage.setItem('onboarding_completed', String(Boolean(onboarding_completed)));
           localStorage.setItem('must_change_password', String(Boolean(must_change_password)));
           setUserID(Number(uid));
           setUserRole(role);
           setMustChangePassword(Boolean(must_change_password));
           setPermissions(getStoredPermissions());
+          if (Number(uid) !== 1 && role !== 'admin' && onboarding_completed === false) {
+            setShowModuleOnboarding(true);
+          }
           window.dispatchEvent(new Event('permissionsUpdated'));
         }
       } catch (err) {
@@ -215,11 +278,26 @@ function App() {
       setPermissions(getStoredPermissions());
       window.dispatchEvent(new Event('permissionsUpdated'));
     };
+    const onOpenModuleChooser = () => setShowModuleOnboarding(true);
+    const onAppCatalogUpdated = () => {
+      try {
+        const rawCat = localStorage.getItem('app_catalog');
+        if (rawCat) setAppCatalog(JSON.parse(rawCat));
+        const rawPro = localStorage.getItem('pro_features');
+        if (rawPro) setProFeatures(JSON.parse(rawPro));
+      } catch {}
+      setPermissions(getStoredPermissions());
+      window.dispatchEvent(new Event('permissionsUpdated'));
+    };
     window.addEventListener('authChanged', onAuthChanged);
     window.addEventListener('adminPreviewChanged', onAdminPreviewChanged);
+    window.addEventListener('openModuleChooser', onOpenModuleChooser);
+    window.addEventListener('appCatalogUpdated', onAppCatalogUpdated);
     return () => {
       window.removeEventListener('authChanged', onAuthChanged);
       window.removeEventListener('adminPreviewChanged', onAdminPreviewChanged);
+      window.removeEventListener('openModuleChooser', onOpenModuleChooser);
+      window.removeEventListener('appCatalogUpdated', onAppCatalogUpdated);
     };
   }, [navigate]);
 
@@ -228,8 +306,16 @@ function App() {
       const nextTab = e?.detail || localStorage.getItem('portfolioActiveTab') || 'common';
       setActivePortfolioTab(nextTab);
     };
+    const onFiscusAlert = (e) => {
+      const next = typeof e?.detail === 'boolean' ? e.detail : localStorage.getItem('fiscus_has_alert') === 'true';
+      setHasFiscusAlert(next);
+    };
     window.addEventListener('portfolioTabChanged', onPortfolioTabChanged);
-    return () => window.removeEventListener('portfolioTabChanged', onPortfolioTabChanged);
+    window.addEventListener('fiscusAlertStateChanged', onFiscusAlert);
+    return () => {
+      window.removeEventListener('portfolioTabChanged', onPortfolioTabChanged);
+      window.removeEventListener('fiscusAlertStateChanged', onFiscusAlert);
+    };
   }, []);
 
   const handleMobilePortfolioTabClick = (tabId) => {
@@ -241,13 +327,19 @@ function App() {
     window.dispatchEvent(new CustomEvent('setPortfolioTab', { detail: tabId }));
   };
 
+  const canShowPortfolio = isAdmin || (permissions.canViewPortfolio !== false && enabledModules.portfolio !== false);
+  const canShowBudget = isAdmin || (Boolean(permissions.canViewBudget) && Boolean(enabledModules.budget));
+  const canShowStrategy = isAdmin || (Boolean(permissions.canViewStrategyBuilder) && Boolean(enabledModules.strategy));
+  const canShowAnalysis = isAdmin || (Boolean(permissions.canViewAnalysis) && Boolean(enabledModules.analysis));
+  const canShowDashboard = isAdmin || (Boolean(permissions.canViewDashboard) && Boolean(enabledModules.dashboard));
+
   const isPortfolioOnlyMobile =
     !isAdmin &&
-    permissions.canViewPortfolio !== false &&
-    !permissions.canViewBudget &&
-    !permissions.canViewStrategyBuilder &&
-    !permissions.canViewAnalysis &&
-    !permissions.canViewDashboard;
+    canShowPortfolio &&
+    !canShowBudget &&
+    !canShowStrategy &&
+    !canShowAnalysis &&
+    !canShowDashboard;
 
   // Functies voor zoekmodal
   const handleOpenSearchModal = () => setShowSearchModal(true);
@@ -313,11 +405,12 @@ function App() {
     }
   }, [isIncognito, isDemo]);
 
-  const isLoginPage = location.pathname === '/login';
+  const isAuthenticated = Boolean(localStorage.getItem('token'));
+  const isLoginPage = location.pathname === '/login' || (!isAuthenticated && location.pathname === '/');
   const user = { name: localStorage.getItem('username') || 'Gebruiker' }; // Ophalen uit auth data
 
   return (
-    <div className="flex flex-col h-screen bg-gray-50/50 font-sans text-gray-900 overflow-hidden">
+    <div className="flex flex-col h-screen bg-[#F7F8FA] font-sans text-slate-900 overflow-hidden">
       {/* Globale CSS voor de incognito modus en scrollbars */}
       <style>{`
         html, body, #root {
@@ -469,11 +562,11 @@ function App() {
             <div className="hidden md:flex items-center justify-center">
               <Link
                 to={(isAdmin || Boolean(permissions.canViewDashboard)) ? '/dashboard' : (isAdmin || permissions.canViewPortfolio !== false) ? '/portfolio' : '/budget'}
-                className="flex items-center gap-2 group"
+                className="flex items-center gap-2.5 group"
               >
-                <i className="ph-fill ph-chart-polar text-blue-600 text-2xl lg:text-3xl transition-transform group-hover:scale-110"></i>
-                <span className="text-gray-900 font-extrabold text-lg lg:text-xl tracking-tight">
-                  Portfolio<span className="text-blue-600">VR</span>
+                <BrandLogoMark className="w-8 h-8 transition-transform group-hover:scale-105" />
+                <span className="text-slate-900 font-extrabold text-lg lg:text-xl tracking-tight">
+                  Portfolio<span className="text-emerald-600">VR</span>
                 </span>
               </Link>
             </div>
@@ -562,78 +655,42 @@ function App() {
                   }`}
                   aria-labelledby="userDropdown"
                 >
-                  {/* Header: Gebruikersnaam + snelle uitloglink zoals op screenshot */}
-                  <div className="px-4 py-3 bg-gray-50/70 flex items-center justify-between">
-                    <div>
-                      <div className="font-bold text-gray-900 text-sm leading-tight">{user.name}</div>
-                      <div className="text-[11px] text-gray-500 font-medium mt-0.5">
-                        {isAdmin ? '👑 Beheerder' : isDemo ? 'Demo-account' : permissions.canViewPortfolio === false ? '💳 Budget gebruiker' : 'Belegger'}
-                      </div>
+                  {/* Header: Gebruikersnaam + rol (zonder dubbele uitloglink) */}
+                  <div className="px-4 py-3 bg-[#F7F8FA]">
+                    <div className="font-extrabold text-slate-900 text-sm leading-tight">{user.name}</div>
+                    <div className="text-[11px] text-slate-500 font-medium mt-0.5">
+                      {isAdmin ? '👑 Beheerder' : isDemo ? 'Demo-account' : permissions.canViewPortfolio === false ? '💳 Budget gebruiker' : 'Belegger'}
                     </div>
-                    <button
-                      onClick={() => { setDropdownOpen(false); handleLogout(); }}
-                      className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline transition-colors"
-                    >
-                      Uitloggen
-                    </button>
                   </div>
 
                   {/* Menu Items */}
                   <div className="p-2 space-y-1">
                     {/* Persoonlijk */}
-                    <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                    <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       Persoonlijk
                     </div>
                     <Link
                       to="/profile"
                       onClick={() => setDropdownOpen(false)}
-                      className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-gray-700 hover:bg-gray-100 transition-colors text-xs sm:text-sm font-medium"
+                      className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors text-xs sm:text-sm font-medium"
                     >
-                      <i className="ph-fill ph-user text-gray-500 text-base flex-shrink-0"></i>
+                      <i className="ph-fill ph-user text-slate-500 text-base flex-shrink-0"></i>
                       <span>Profiel</span>
                     </Link>
 
-                    {/* Portfolio & Tools (enkel zichtbaar als gebruiker toegang heeft tot Portfolio) */}
                     {(isAdmin || permissions.canViewPortfolio !== false) && (
-                      <>
-                        <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
-                          Portfolio
-                        </div>
-                        <Link
-                          to="/portfolio-settings"
-                          onClick={() => setDropdownOpen(false)}
-                          className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-gray-700 hover:bg-gray-100 transition-colors text-xs sm:text-sm font-medium"
-                        >
-                          <i className="ph-fill ph-sliders text-gray-500 text-base flex-shrink-0"></i>
-                          <span>Instellingen</span>
-                        </Link>
-
-                        <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
-                          Tools
-                        </div>
-                        <div
-                          onClick={() => {
-                            toast('De pagina Meerwaardebelasting (2026) wordt binnenkort toegevoegd.', {
-                              icon: 'ℹ️',
-                              id: 'tax-tool-info'
-                            });
-                            setDropdownOpen(false);
-                          }}
-                          className="flex items-center justify-between px-2.5 py-2 rounded-xl text-gray-600 hover:bg-gray-50 cursor-pointer transition-colors text-xs sm:text-sm font-medium"
-                        >
-                          <div className="flex items-center gap-3">
-                            <i className="ph-fill ph-calculator text-gray-400 text-base flex-shrink-0"></i>
-                            <span>Meerwaardebelasting</span>
-                          </div>
-                          <span className="text-[9px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200 px-1.5 py-0.5 rounded-full">
-                            Binnenkort
-                          </span>
-                        </div>
-                      </>
+                      <Link
+                        to="/portfolio-settings"
+                        onClick={() => setDropdownOpen(false)}
+                        className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors text-xs sm:text-sm font-medium"
+                      >
+                        <i className="ph-fill ph-sliders text-slate-500 text-base flex-shrink-0"></i>
+                        <span>Beleggingsinstellingen</span>
+                      </Link>
                     )}
 
                     {/* Help & feedback */}
-                    <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-t border-gray-100 mt-1">
+                    <div className="pt-2 px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-t border-slate-100 mt-1">
                       Help &amp; Feedback
                     </div>
                     <button
@@ -642,13 +699,13 @@ function App() {
                         setDropdownOpen(false);
                         setShowFeedbackModal(true);
                       }}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-blue-700 hover:bg-blue-50/80 transition-colors text-xs sm:text-sm font-semibold text-left"
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-emerald-700 hover:bg-emerald-50/80 transition-colors text-xs sm:text-sm font-semibold text-left"
                     >
                       <div className="flex items-center gap-3">
                         <i className="ph-fill ph-lightbulb text-amber-500 text-base flex-shrink-0"></i>
                         <span>Feedback &amp; Roadmap</span>
                       </div>
-                      <span className="text-[10px] bg-blue-100 text-blue-700 font-bold px-2 py-0.5 rounded-full">
+                      <span className="text-[10px] bg-emerald-100 text-emerald-700 font-bold px-2 py-0.5 rounded-full">
                         Ideeën
                       </span>
                     </button>
@@ -732,9 +789,17 @@ function App() {
       {/* Hoofdinhoud Layout (Geen desktop aside meer, hoofdnavigatie staat nu in de header) */}
       <div className="flex flex-col flex-1 overflow-hidden">
         {/* Main Content Scroll Area - compactere padding zodat navigatiemenu hoger en strak links staat */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 bg-gray-50/50">
-          <div className="px-2 sm:px-3 md:px-4 py-2 max-w-[1680px] mx-auto w-full">
+        <main className={`flex-1 overflow-y-auto overflow-x-hidden min-h-0 ${isLoginPage ? 'bg-[#F7F8FA]' : 'bg-[#F7F8FA]'}`}>
+          <div className={isLoginPage ? 'w-full' : 'px-2 sm:px-3 md:px-4 py-2 max-w-[1680px] mx-auto w-full'}>
             <Routes>
+              <Route
+                path='/'
+                element={
+                  isAuthenticated
+                    ? <Navigate to={canShowDashboard ? "/dashboard" : canShowPortfolio ? "/portfolio" : "/budget"} replace />
+                    : <LandingPage />
+                }
+              />
               <Route path='/login' element={<LoginPageTest />} />
               <Route path='/microsoft-callback' element={<MicrosoftCallback />} />
               <Route path='/dashboard' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewDashboard)) ? <Dashboard /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
@@ -763,11 +828,11 @@ function App() {
                     onClick={() => handleMobilePortfolioTabClick('common')}
                     className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
                       location.pathname.startsWith('/portfolio') && activePortfolioTab === 'common'
-                        ? 'text-blue-600 bg-blue-50/50'
-                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                        ? 'text-emerald-600 bg-emerald-50/50'
+                        : 'text-slate-500 hover:bg-slate-50 hover:text-emerald-600'
                     }`}
                   >
-                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'common' ? 'block' : 'hidden'}`}></div>
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-emerald-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'common' ? 'block' : 'hidden'}`}></div>
                     <i className="ph-fill ph-chart-pie text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
                     <span className="text-[10px] font-bold leading-none">Overzicht</span>
                   </button>
@@ -778,11 +843,11 @@ function App() {
                     onClick={() => handleMobilePortfolioTabClick('transactions')}
                     className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
                       location.pathname.startsWith('/portfolio') && activePortfolioTab === 'transactions'
-                        ? 'text-blue-600 bg-blue-50/50'
-                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                        ? 'text-emerald-600 bg-emerald-50/50'
+                        : 'text-slate-500 hover:bg-slate-50 hover:text-emerald-600'
                     }`}
                   >
-                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'transactions' ? 'block' : 'hidden'}`}></div>
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-emerald-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'transactions' ? 'block' : 'hidden'}`}></div>
                     <i className="ph-fill ph-list-dashes text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
                     <span className="text-[10px] font-bold leading-none">Transacties</span>
                   </button>
@@ -793,13 +858,18 @@ function App() {
                     onClick={() => handleMobilePortfolioTabClick('taxes')}
                     className={`relative flex flex-col items-center justify-center flex-1 h-full py-1 ${
                       location.pathname.startsWith('/portfolio') && activePortfolioTab === 'taxes'
-                        ? 'text-blue-600 bg-blue-50/50'
-                        : 'text-gray-500 hover:bg-gray-50 hover:text-blue-600'
+                        ? 'text-emerald-600 bg-emerald-50/50'
+                        : 'text-slate-500 hover:bg-slate-50 hover:text-emerald-600'
                     }`}
                   >
-                    <div className={`absolute top-0 left-0 right-0 h-1 bg-blue-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'taxes' ? 'block' : 'hidden'}`}></div>
-                    <i className="ph-fill ph-receipt text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
-                    <span className="text-[10px] font-bold leading-none">Fiscus &amp; TOB</span>
+                    <div className={`absolute top-0 left-0 right-0 h-1 bg-emerald-600 ${location.pathname.startsWith('/portfolio') && activePortfolioTab === 'taxes' ? 'block' : 'hidden'}`}></div>
+                    <div className="relative">
+                      <i className="ph-fill ph-receipt text-2xl mb-1 flex-shrink-0 flex items-center justify-center"></i>
+                      {hasFiscusAlert && (
+                        <span className="absolute -top-0.5 -right-1.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white animate-pulse"></span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-bold leading-none">Belastingen</span>
                   </button>
                 )}
               </>
@@ -846,6 +916,19 @@ function App() {
           onCancel={() => setShowFeedbackModal(false)}
         />
       )}
+
+      {/* Eerste-login Module Kiezer & Mijn Modules Modal */}
+      <ModuleOnboardingModal
+        isOpen={showModuleOnboarding && isAuthenticated && !isLoginPage}
+        permissions={permissions}
+        appCatalog={appCatalog}
+        proFeatures={proFeatures}
+        initialModules={enabledModules}
+        onComplete={(nextMods) => {
+          setEnabledModules(nextMods);
+          setShowModuleOnboarding(false);
+        }}
+      />
     </div>
   );
 }

@@ -327,14 +327,6 @@ const Profile = () => {
             })}
           </div>
 
-          {role !== 'budget_only' && (
-            <div className="shrink-0 mt-auto pt-2 border-t border-gray-200/80 space-y-1.5 pb-1">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</span>
-                <DataStatusIndicator />
-              </div>
-            </div>
-          )}
         </aside>
 
         {/* Mobiele Deeltabs Drawer (via ☰ in header) */}
@@ -415,6 +407,25 @@ const Profile = () => {
 
           {/* TAB 1: PERSOONLIJKE GEGEVENS */}
           {activeTab === 'gegevens' && (
+            <>
+            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <i className="ph-fill ph-squares-four text-emerald-600 text-lg"></i>
+                  <span>Mijn Modules</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Kies zelf welke hoofdmodules (zoals Portfolio &amp; Fiscus of Budget) zichtbaar zijn in jouw app.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('openModuleChooser'))}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-2xs transition-all shrink-0"
+              >
+                Modules aanpassen
+              </button>
+            </div>
             <div className="bg-white rounded-2xl p-5 sm:p-6 border border-gray-200 shadow-2xs space-y-5">
               <div className="flex items-center gap-4 pb-5 border-b border-gray-100">
                 <img
@@ -527,6 +538,7 @@ const Profile = () => {
                 </div>
               </div>
             </div>
+            </>
           )}
 
           {/* TAB 2: BEVEILIGING & WACHTWOORD */}
