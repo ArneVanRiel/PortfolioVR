@@ -58,7 +58,6 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate, canExp
     const [selectedCgYear, setSelectedCgYear] = useState('2026');
     const [hidePaid, setHidePaid] = useState(false);
     const [baselinePrices, setBaselinePrices] = useState({});
-    const [showStrategyAdvisor, setShowStrategyAdvisor] = useState(false);
     const [showPaymentGuide, setShowPaymentGuide] = useState(false);
     const [copiedIban, setCopiedIban] = useState(false);
     const [divTaxModalMonth, setDivTaxModalMonth] = useState(null);
@@ -1387,87 +1386,6 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate, canExp
                             <i className="ph-fill ph-scales text-gray-400 text-3xl mb-1"></i>
                             <p className="text-sm font-medium text-gray-700">Geen verkopen geregistreerd in {activeCgYear}</p>
                             <p className="text-xs text-gray-400 mt-1">Zodra je effecten verkoopt in {activeCgYear}, berekent de app hier automatisch je meerwaarde en de fiscale impact.</p>
-                        </div>
-                    )}
-                </div>
-
-                {/* ADVIEZ- EN OPTIMALISATIEKADER: "Verkopen 31 dec & Terugkopen 1 jan?" */}
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
-                    <button 
-                        onClick={() => setShowStrategyAdvisor(prev => !prev)}
-                        className="w-full flex items-center justify-between text-left font-bold text-slate-900 group"
-                    >
-                        <div className="flex items-center gap-2">
-                            <span className="p-1.5 rounded-lg bg-indigo-100 text-indigo-700">
-                                <i className="ph-fill ph-lightbulb text-lg"></i>
-                            </span>
-                            <div>
-                                <span className="text-sm text-slate-900 group-hover:text-indigo-600 transition-colors">
-                                    Fiscaal Advies & Strategie: Verkopen op 31 december en terugkopen op 1 januari?
-                                </span>
-                                <span className="block text-xs font-normal text-slate-500 mt-0.5">
-                                    Analyse van Tax Gain Harvesting, transactiekosten (TOB) en de Belgische algemene antimisbruikbepaling.
-                                </span>
-                            </div>
-                        </div>
-                        <span className="text-xs font-semibold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded border border-indigo-200">
-                            {showStrategyAdvisor ? 'Inklappen ▲' : 'Lees Analyse ▼'}
-                        </span>
-                    </button>
-
-                    {showStrategyAdvisor && (
-                        <div className="mt-4 pt-4 border-t border-slate-200 space-y-4 text-xs text-slate-700 leading-relaxed">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div className="bg-white p-4 rounded-lg border border-slate-200 space-y-2">
-                                    <h5 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                                        <i className="ph-bold ph-trend-up text-emerald-600"></i>
-                                        1. De Rekensom (Waarom het idee slim klinkt)
-                                    </h5>
-                                    <p>
-                                        In theorie heet dit <em>Tax Gain Harvesting</em>: door elk jaar winst te verzilveren tot aan de vrijstellingsgrens van <strong>€ 10.000</strong>, "klik" je die winst belastingvrij vast (€ 0 belasting).
-                                    </p>
-                                    <p>
-                                        Bij het terugkopen stijgt je fiscale instapprijs (cost basis). Als je die activa jaren later definitief verkoopt, bespaar je potentieel <strong>10% meerwaardebelasting</strong> over die € 10.000 (€ 1.000 pure fiscale besparing).
-                                    </p>
-                                    <div className="bg-emerald-50 text-emerald-900 p-2.5 rounded border border-emerald-100">
-                                        <strong>Kosten vs Opbrengst:</strong> Op een positie van bijv. € 20.000 met € 10.000 winst betaal je bij heraankoop 2x beurstaks (bijv. 0,12% voor tracker = € 48, of 0,35% voor aandeel = € 140) + makelaarsloon. De potentiële winst van € 1.000 overtreft die € 50 - € 150 transactiekosten ruimschoots!
-                                    </div>
-                                </div>
-
-                                <div className="bg-white p-4 rounded-lg border border-slate-200 space-y-2">
-                                    <h5 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                                        <i className="ph-bold ph-warning text-amber-500"></i>
-                                        2. De Juridische Valkuil: Antimisbruikbepaling
-                                    </h5>
-                                    <p>
-                                        België kent geen letterlijke <em>wash sale rule</em> van 30 dagen zoals de VS, maar beschikt wel over de <strong>algemene antimisbruikbepaling (art. 344, §1 WIB 92)</strong>.
-                                    </p>
-                                    <p>
-                                        Als je op 31 december aandeel X verkoopt en op 1 of 2 januari direct <em>exact hetzelfde aandeel X</em> terugkoopt zonder dat je enig marktrisico liep, kan de fiscus dit kwalificeren als een <strong>kunstmatige rechtshandeling zonder economische realiteit</strong>.
-                                    </p>
-                                    <div className="bg-amber-50 text-amber-900 p-2.5 rounded border border-amber-100">
-                                        <strong>Gevolg bij controle:</strong> De fiscus mag de verkoop en heraankoop negeren (fiscale herkwalificatie), waardoor je oude lagere aanschaffingsprijs blijft gelden en je de betaalde TOB en kosten kwijt bent.
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4 space-y-2">
-                                <h5 className="font-bold text-indigo-950 text-sm flex items-center gap-1.5">
-                                    <i className="ph-fill ph-shield-check text-indigo-600"></i>
-                                    Hoe doe je dit in de praktijk wél 100% fiscaal veilig?
-                                </h5>
-                                <ul className="list-disc pl-5 space-y-1.5 text-indigo-900">
-                                    <li>
-                                        <strong>De Tracker / ETF-Swap (Beste methode):</strong> Verkoop ETF A (bijvoorbeeld <em>iShares Core S&P 500</em>) en koop onmiddellijk een evenwaardige ETF B van een andere aanbieder (bijvoorbeeld <em>Vanguard S&P 500</em> of <em>Invesco S&P 500</em>). Omdat dit twee verschillende fondsen met een andere ISIN-code zijn, is dit een legitieme herschikking van je portefeuille en <em>geen</em> schijnverkoop van hetzelfde aandeel!
-                                    </li>
-                                    <li>
-                                        <strong>Voldoende tussentijdse marktexposure:</strong> Wil je per se hetzelfde aandeel terugkopen? Wacht minstens een aantal beursdagen of weken tussen verkoop en aankoop. Doordat de koers in tussentijd kan schommelen, is er sprake van reëel marktrisico en economische realiteit.
-                                    </li>
-                                    <li>
-                                        <strong>Benut de meeneemregeling (€ 1.000):</strong> Als je niet wil handelen of kosten wil vermijden, verlies je niet alles: de wet voorziet dat je automatisch tot <strong>€ 1.000</strong> aan ongebruikte vrijstelling mag meenemen naar het volgende jaar (maximaal 5 jaar op rij op te bouwen tot € 15.000 totale vrijstelling).
-                                    </li>
-                                </ul>
-                            </div>
                         </div>
                     )}
                 </div>

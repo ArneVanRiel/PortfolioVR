@@ -2450,7 +2450,7 @@ const PortfolioManager = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setIsTaxGuideOpen(true);
+                    setShowTaxGuideModal(true);
                     setMobileDrawerOpen(false);
                   }}
                   className="w-full flex items-center gap-2 px-3 py-2 text-xs font-bold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/70 rounded-xl transition-colors"
