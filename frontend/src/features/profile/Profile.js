@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import http from '../../http-common';
 import toast from 'react-hot-toast';
 import DataStatusIndicator from '../../components/ui/DataStatusIndicator';
+import PortfolioSettings from '../settings/PortfolioSettings';
 
 const ROLE_LABELS = {
   admin: '👑 Beheerder (Volledige toegang)',
@@ -26,11 +27,27 @@ const Profile = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [mustChangePassword, setMustChangePassword] = useState(() => localStorage.getItem('must_change_password') === 'true');
 
+  // 2FA (Authenticator App / TOTP) state
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpSetupData, setTotpSetupData] = useState(null); // { qrDataUrl, secret }
+  const [totpCodeInput, setTotpCodeInput] = useState('');
+  const [totpDisableCode, setTotpDisableCode] = useState('');
+  const [totpLoading, setTotpLoading] = useState(false);
+
   const [linkedProviders, setLinkedProviders] = useState([]);
   const [preferredMethod, setPreferredMethod] = useState('password');
   const [role, setRole] = useState(localStorage.getItem('role') || 'budget_only');
 
+  const normalizeProfileTab = (rawTab) => {
+    if (rawTab === 'providers') return 'security';
+    if (rawTab === 'region') return 'gegevens';
+    if (['gegevens', 'portfolio_settings', 'security'].includes(rawTab)) return rawTab;
+    return null;
+  };
+
   const [activeTab, setActiveTab] = useState(() => {
+    const urlTab = normalizeProfileTab(new URLSearchParams(window.location.search).get('tab'));
+    if (urlTab) return urlTab;
     if (localStorage.getItem('must_change_password') === 'true' || window.location.hash === '#security-password-section') {
       return 'security';
     }
@@ -41,6 +58,19 @@ const Profile = () => {
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const userId = localStorage.getItem('userID') || 1;
+  const isAdmin = Number(userId) === 1 || role === 'admin';
+  const [userPerms] = useState(() => {
+    try {
+      const raw = localStorage.getItem('user_permissions');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const selectableModulesCount = isAdmin
+    ? 5
+    : ['canViewPortfolio', 'canViewBudget', 'canViewAnalysis', 'canViewStrategyBuilder', 'canViewDashboard']
+        .filter((k) => Boolean(userPerms[k])).length;
 
   // Luister naar de ☰ hamburger-knop in de header (identiek aan Budget & Portfolio)
   useEffect(() => {
@@ -50,10 +80,13 @@ const Profile = () => {
   }, []);
 
   useEffect(() => {
-    if (location.hash === '#security-password-section') {
+    const urlTab = normalizeProfileTab(new URLSearchParams(location.search).get('tab'));
+    if (urlTab) {
+      setActiveTab(urlTab);
+    } else if (location.hash === '#security-password-section') {
       setActiveTab('security');
     }
-  }, [location.hash]);
+  }, [location.hash, location.search]);
 
   const fetchProfile = useCallback(async () => {
     try {
@@ -62,6 +95,7 @@ const Profile = () => {
       setEmail(res.data.email || '');
       setPreferredMethod(res.data.preferred_login_method || 'password');
       setLinkedProviders(res.data.linkedProviders || []);
+      setTotpEnabled(Boolean(res.data.totp_enabled));
       if (res.data.must_change_password !== undefined) {
         const mustChange = Boolean(res.data.must_change_password);
         setMustChangePassword(mustChange);
@@ -99,9 +133,9 @@ const Profile = () => {
     }
   }, [fetchProfile]);
 
-  // Google SDK initialisatie enkel wanneer het tabblad Externe Inlogmethodes open staat
+  // Google SDK initialisatie wanneer het tabblad Inloggen & Beveiliging open staat
   useEffect(() => {
-    if (loading || activeTab !== 'providers') return;
+    if (loading || activeTab !== 'security') return;
 
     const isGoogleLinked = linkedProviders.includes('google');
     if (!isGoogleLinked && window.google) {
@@ -269,11 +303,56 @@ const Profile = () => {
     }
   };
 
+  const handleStart2FASetup = async () => {
+    setTotpLoading(true);
+    try {
+      const res = await http.post('/auth/2fa/setup');
+      setTotpSetupData({ qrDataUrl: res.data.qrDataUrl, secret: res.data.secret });
+      setTotpCodeInput('');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Kon 2FA QR-code niet genereren.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleEnable2FA = async (e) => {
+    e.preventDefault();
+    if (!totpCodeInput.trim()) return;
+    setTotpLoading(true);
+    try {
+      const res = await http.post('/auth/2fa/enable', { code: totpCodeInput.trim() });
+      setTotpEnabled(true);
+      setTotpSetupData(null);
+      setTotpCodeInput('');
+      toast.success(res.data?.message || 'Tweestapsverificatie (2FA) is geactiveerd!');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Ongeldige 6-cijferige code.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleDisable2FA = async (e) => {
+    e.preventDefault();
+    if (!totpDisableCode.trim()) return;
+    setTotpLoading(true);
+    try {
+      const res = await http.post('/auth/2fa/disable', { code: totpDisableCode.trim() });
+      setTotpEnabled(false);
+      setTotpDisableCode('');
+      toast.success(res.data?.message || 'Tweestapsverificatie (2FA) is uitgeschakeld.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Kon 2FA niet uitschakelen.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
   const PROFILE_TABS = [
-    { id: 'gegevens', label: 'Persoonlijke gegevens', icon: 'ph-user-circle', badge: null },
-    { id: 'security', label: 'Beveiliging & Wachtwoord', icon: 'ph-lock-key', badge: mustChangePassword ? '!' : null },
-    { id: 'providers', label: 'Externe inlogmethodes', icon: 'ph-plugs-connected', badge: linkedProviders.length > 0 ? linkedProviders.length : null },
-    { id: 'region', label: 'Taal & Regio', icon: 'ph-globe', badge: null }
+    { id: 'gegevens', label: 'Profiel & Voorkeuren', icon: 'ph-user-circle', badge: null },
+    { id: 'portfolio_settings', label: 'Beleggingsinstellingen', icon: 'ph-sliders', badge: null },
+    { id: 'security', label: 'Inloggen & Beveiliging', icon: 'ph-shield-check', badge: mustChangePassword ? '!' : (totpEnabled ? '2FA' : null) }
   ];
 
   if (loading) {
@@ -291,8 +370,8 @@ const Profile = () => {
         {/* Linkse Zijkolom (Desktop — zelfde stijl als Budget & Portfolio) */}
         <aside className="hidden md:flex flex-col w-52 lg:w-56 shrink-0 sticky top-2 h-[calc(100vh-7.5rem)] max-h-[calc(100vh-7.5rem)] justify-between -ml-1 lg:-ml-2 pb-1">
           <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-0.5 pr-1">
-            <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-gray-400">
-              Mijn Profiel
+            <div className="px-3 py-1 text-[11px] font-black uppercase tracking-wider text-slate-400">
+              Instellingen
             </div>
             {PROFILE_TABS.map(tab => {
               const isActive = activeTab === tab.id;
@@ -303,12 +382,12 @@ const Profile = () => {
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-sm transition-all text-left ${
                     isActive
-                      ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                      : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-100/70'
+                      ? 'font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/70 shadow-2xs'
+                      : 'font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100/70'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <i className={`ph-fill ${tab.icon} text-lg shrink-0 ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
+                    <i className={`ph-fill ${tab.icon} text-lg shrink-0 ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}></i>
                     <span className="truncate">{tab.label}</span>
                   </div>
                   {tab.badge !== null && (
@@ -316,8 +395,8 @@ const Profile = () => {
                       tab.badge === '!'
                         ? 'bg-amber-500 text-white'
                         : isActive
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-gray-200 text-gray-700'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-700'
                     }`}>
                       {tab.badge}
                     </span>
@@ -356,12 +435,12 @@ const Profile = () => {
                       }}
                       className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all text-left ${
                         isActive
-                          ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                          : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+                          ? 'font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/70 shadow-2xs'
+                          : 'font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
+                        <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}></i>
                         <span className="truncate">{tab.label}</span>
                       </div>
                       {tab.badge !== null && (
@@ -405,140 +484,166 @@ const Profile = () => {
             </div>
           )}
 
-          {/* TAB 1: PERSOONLIJKE GEGEVENS */}
+          {/* TAB 1: PROFIEL & VOORKEUREN */}
           {activeTab === 'gegevens' && (
-            <>
-            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                  <i className="ph-fill ph-squares-four text-emerald-600 text-lg"></i>
-                  <span>Mijn Modules</span>
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Kies zelf welke hoofdmodules (zoals Portfolio &amp; Fiscus of Budget) zichtbaar zijn in jouw app.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new Event('openModuleChooser'))}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-2xs transition-all shrink-0"
-              >
-                Modules aanpassen
-              </button>
-            </div>
-            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-gray-200 shadow-2xs space-y-5">
-              <div className="flex items-center gap-4 pb-5 border-b border-gray-100">
-                <img
-                  className="h-16 w-16 rounded-full object-cover shadow-inner ring-4 ring-blue-100 shrink-0"
-                  src={`https://ui-avatars.com/api/?name=${(username || 'User').replace(' ', '+')}&background=2563eb&color=fff&size=128&bold=true`}
-                  alt="Avatar"
-                />
-                <div className="min-w-0">
-                  <h2 className="text-lg font-black text-gray-900 truncate">{username || 'Gebruiker'}</h2>
-                  <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 text-[11px] font-bold">
-                    {ROLE_LABELS[role] || role}
-                  </span>
+            <div className="space-y-4">
+              <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 shadow-sm space-y-5">
+                <div className="flex items-center gap-4 pb-5 border-b border-slate-100">
+                  <img
+                    className="h-16 w-16 rounded-full object-cover shadow-inner ring-4 ring-emerald-100 shrink-0"
+                    src={`https://ui-avatars.com/api/?name=${(username || 'User').replace(' ', '+')}&background=059669&color=fff&size=128&bold=true`}
+                    alt="Avatar"
+                  />
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-extrabold text-slate-900 truncate">{username || 'Gebruiker'}</h2>
+                    <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                      {ROLE_LABELS[role] || role}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="divide-y divide-gray-100 text-xs">
-                {/* Naam */}
-                <div className="flex items-center justify-between py-3.5 gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Gebruikersnaam</div>
-                    {editingField === 'name' ? (
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                        <input
-                          type="text"
-                          value={tempVal}
-                          onChange={e => setTempVal(e.target.value)}
-                          className="px-3 py-1.5 text-sm border border-blue-400 rounded-xl outline-none ring-2 ring-blue-100 bg-white font-semibold"
-                        />
-                        <button
-                          disabled={updating}
-                          onClick={() => handleQuickSaveField('name')}
-                          className="px-3 py-1.5 text-xs font-extrabold bg-blue-600 text-white rounded-xl hover:bg-blue-700"
-                        >
-                          Opslaan
-                        </button>
-                        <button
-                          onClick={() => setEditingField(null)}
-                          className="px-3 py-1.5 text-xs font-bold text-gray-500 hover:text-gray-700"
-                        >
-                          Annuleren
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="text-sm font-black text-gray-900 mt-0.5">{username || 'Niet ingesteld'}</div>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {/* Naam */}
+                  <div className="flex items-center justify-between py-3.5 gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Gebruikersnaam</div>
+                      {editingField === 'name' ? (
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                          <input
+                            type="text"
+                            value={tempVal}
+                            onChange={e => setTempVal(e.target.value)}
+                            className="px-3 py-1.5 text-sm border border-emerald-400 rounded-xl outline-none ring-2 ring-emerald-100 bg-white font-semibold"
+                          />
+                          <button
+                            disabled={updating}
+                            onClick={() => handleQuickSaveField('name')}
+                            className="px-3 py-1.5 text-xs font-bold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700"
+                          >
+                            Opslaan
+                          </button>
+                          <button
+                            onClick={() => setEditingField(null)}
+                            className="px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-slate-700"
+                          >
+                            Annuleren
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-sm font-extrabold text-slate-900 mt-0.5">{username || 'Niet ingesteld'}</div>
+                      )}
+                    </div>
+                    {editingField !== 'name' && (
+                      <button
+                        onClick={() => { setEditingField('name'); setTempVal(username); }}
+                        className="text-xs font-bold text-emerald-700 hover:underline shrink-0"
+                      >
+                        Bewerken
+                      </button>
                     )}
                   </div>
-                  {editingField !== 'name' && (
-                    <button
-                      onClick={() => { setEditingField('name'); setTempVal(username); }}
-                      className="text-xs font-extrabold text-blue-600 hover:underline shrink-0"
-                    >
-                      Bewerken
-                    </button>
-                  )}
-                </div>
 
-                {/* E-mailadres */}
-                <div className="flex items-center justify-between py-3.5 gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">E-mailadres</div>
-                    {editingField === 'email' ? (
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                        <input
-                          type="email"
-                          value={tempVal}
-                          onChange={e => setTempVal(e.target.value)}
-                          className="px-3 py-1.5 text-sm border border-blue-400 rounded-xl outline-none ring-2 ring-blue-100 bg-white font-semibold"
-                        />
-                        <button
-                          disabled={updating}
-                          onClick={() => handleQuickSaveField('email')}
-                          className="px-3 py-1.5 text-xs font-extrabold bg-blue-600 text-white rounded-xl hover:bg-blue-700"
-                        >
-                          Opslaan
-                        </button>
-                        <button
-                          onClick={() => setEditingField(null)}
-                          className="px-3 py-1.5 text-xs font-bold text-gray-500 hover:text-gray-700"
-                        >
-                          Annuleren
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="text-sm font-black text-gray-900 mt-0.5">{email || 'Nog geen e-mailadres ingesteld'}</div>
+                  {/* E-mailadres */}
+                  <div className="flex items-center justify-between py-3.5 gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">E-mailadres</div>
+                      {editingField === 'email' ? (
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                          <input
+                            type="email"
+                            value={tempVal}
+                            onChange={e => setTempVal(e.target.value)}
+                            className="px-3 py-1.5 text-sm border border-emerald-400 rounded-xl outline-none ring-2 ring-emerald-100 bg-white font-semibold"
+                          />
+                          <button
+                            disabled={updating}
+                            onClick={() => handleQuickSaveField('email')}
+                            className="px-3 py-1.5 text-xs font-bold bg-emerald-600 text-white rounded-xl hover:bg-emerald-700"
+                          >
+                            Opslaan
+                          </button>
+                          <button
+                            onClick={() => setEditingField(null)}
+                            className="px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-slate-700"
+                          >
+                            Annuleren
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-sm font-extrabold text-slate-900 mt-0.5">{email || 'Nog geen e-mailadres ingesteld'}</div>
+                      )}
+                    </div>
+                    {editingField !== 'email' && (
+                      <button
+                        onClick={() => { setEditingField('email'); setTempVal(email); }}
+                        className="text-xs font-bold text-emerald-700 hover:underline shrink-0"
+                      >
+                        Bewerken
+                      </button>
                     )}
                   </div>
-                  {editingField !== 'email' && (
-                    <button
-                      onClick={() => { setEditingField('email'); setTempVal(email); }}
-                      className="text-xs font-extrabold text-blue-600 hover:underline shrink-0"
-                    >
-                      Bewerken
-                    </button>
-                  )}
-                </div>
 
-                {/* Snelkoppeling naar Beveiliging */}
-                <div className="flex items-center justify-between py-3.5 gap-3">
+                  {/* Taal & Regio compact ingebouwd */}
+                  <div className="flex items-center justify-between py-3.5 gap-3">
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Taal &amp; Regio</div>
+                      <div className="text-sm font-bold text-slate-900 mt-0.5">Nederlands (BE / NL) • EUR (€)</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('portfolio_settings')}
+                      className="text-xs font-bold text-emerald-700 hover:underline shrink-0"
+                    >
+                      Valuta wijzigen →
+                    </button>
+                  </div>
+
+                  {/* Snelkoppeling naar Inloggen & Beveiliging */}
+                  <div className="flex items-center justify-between py-3.5 gap-3">
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Beveiliging &amp; Inlogmethodes</div>
+                      <div className="text-sm font-bold text-slate-900 mt-0.5 flex items-center gap-2">
+                        <span>Wachtwoord{totpEnabled ? ' + 2FA Actief' : ''}</span>
+                        {linkedProviders.length > 0 && (
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            ({linkedProviders.join(', ')})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('security')}
+                      className="text-xs font-bold text-emerald-700 hover:underline shrink-0"
+                    >
+                      Beheren →
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* App-weergave / Modules (enkel tonen wanneer gebruiker meerdere modules kan kiezen) */}
+              {selectableModulesCount > 1 && (
+                <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <div className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Wachtwoord</div>
-                    <div className="text-sm font-black text-gray-900 mt-0.5 tracking-widest">••••••••</div>
+                    <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                      <i className="ph-fill ph-squares-four text-emerald-600 text-lg"></i>
+                      <span>App-weergave &amp; Modules</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Kies zelf welke hoofdmodules zichtbaar zijn in je navigatiebalk en in welke volgorde.
+                    </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('security')}
-                    className="text-xs font-extrabold text-blue-600 hover:underline shrink-0"
+                    onClick={() => window.dispatchEvent(new Event('openModuleChooser'))}
+                    className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl shadow-2xs transition-all shrink-0"
                   >
-                    Wijzigen →
+                    Modules aanpassen
                   </button>
                 </div>
-              </div>
+              )}
             </div>
-            </>
           )}
 
           {/* TAB 2: BEVEILIGING & WACHTWOORD */}
@@ -592,142 +697,231 @@ const Profile = () => {
                 <button
                   type="submit"
                   disabled={updating}
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl shadow-xs transition-colors disabled:opacity-50"
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-colors disabled:opacity-50"
                 >
                   {updating ? 'Opslaan...' : 'Wachtwoord Opslaan'}
                 </button>
               </form>
 
-              <div className="pt-4 border-t border-gray-100 flex items-center justify-between gap-3 text-xs">
+              {/* Tweestapsverificatie (2FA — Google Authenticator / Authy / Apple Passwords) */}
+              <div className="pt-5 border-t border-slate-100 space-y-4 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                      <i className="ph-fill ph-shield-check text-emerald-600 text-lg"></i>
+                      <span>Tweestapsverificatie (2FA — Authenticator App)</span>
+                    </div>
+                    <p className="text-slate-500 mt-0.5 leading-relaxed">
+                      Bescherm je account extra tegen hackers met Google Authenticator, Microsoft Authenticator, Authy of Apple Wachtwoorden.
+                    </p>
+                  </div>
+                  <span className={`px-3 py-1 rounded-full text-[11px] font-extrabold shrink-0 border w-fit ${
+                    totpEnabled
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}>
+                    {totpEnabled ? '✓ Actief (Beschermd)' : 'Uitgeschakeld'}
+                  </span>
+                </div>
+
+                {!totpEnabled && !totpSetupData && (
+                  <button
+                    type="button"
+                    disabled={totpLoading}
+                    onClick={handleStart2FASetup}
+                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <i className="ph-bold ph-qr-code text-base"></i>
+                    <span>{totpLoading ? 'QR-code genereren...' : '2FA Inschakelen met QR-code'}</span>
+                  </button>
+                )}
+
+                {!totpEnabled && totpSetupData && (
+                  <div className="p-4 sm:p-5 rounded-2xl bg-[#F7F8FA] border border-slate-200 space-y-4 max-w-lg">
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <div className="bg-white p-2.5 rounded-2xl border border-slate-200 shadow-2xs shrink-0">
+                        <img src={totpSetupData.qrDataUrl} alt="2FA QR Code" className="w-40 h-40" />
+                      </div>
+                      <div className="space-y-2 text-xs text-slate-600">
+                        <div className="font-extrabold text-slate-900">Stap 1: Scan de QR-code</div>
+                        <p className="leading-relaxed">
+                          Open Google Authenticator, Authy of Apple Wachtwoorden en scan deze QR-code.
+                        </p>
+                        <div className="p-2 bg-white rounded-lg border border-slate-200">
+                          <div className="text-[10px] font-bold uppercase text-slate-400">Of voer sleutel handmatig in:</div>
+                          <code className="font-mono text-[11px] font-bold text-slate-800 break-all">{totpSetupData.secret}</code>
+                        </div>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleEnable2FA} className="space-y-2.5 pt-2 border-t border-slate-200">
+                      <label className="block font-extrabold text-slate-900">
+                        Stap 2: Vul de 6-cijferige code uit je app in ter bevestiging
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          required
+                          value={totpCodeInput}
+                          onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, ''))}
+                          placeholder="123456"
+                          className="w-36 px-3.5 py-2 bg-white border border-slate-300 rounded-xl font-mono text-base font-extrabold tracking-widest text-center text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={totpLoading || totpCodeInput.length !== 6}
+                          className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm disabled:opacity-50"
+                        >
+                          {totpLoading ? 'Controleren...' : 'Bevestig & Activeer'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTotpSetupData(null)}
+                          className="px-3 py-2 text-slate-500 hover:text-slate-700 font-bold"
+                        >
+                          Annuleren
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+
+                {totpEnabled && (
+                  <form onSubmit={handleDisable2FA} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 max-w-md space-y-2.5">
+                    <div className="font-bold text-slate-800">2FA uitschakelen</div>
+                    <p className="text-[11px] text-slate-500">
+                      Vul een geldige 6-cijferige code uit je Authenticator-app in om 2FA uit te schakelen.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={totpDisableCode}
+                        onChange={(e) => setTotpDisableCode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="6-cijferige code"
+                        className="w-36 px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono text-xs font-bold tracking-widest text-center outline-none focus:ring-2 focus:ring-rose-400"
+                      />
+                      <button
+                        type="submit"
+                        disabled={totpLoading || totpDisableCode.length !== 6}
+                        className="px-3.5 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold rounded-xl text-xs disabled:opacity-50"
+                      >
+                        {totpLoading ? 'Bezig...' : 'Uitschakelen'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+              {/* Externe inlogmethodes (Google / Microsoft) & Standaard inlogmethode — samengevoegd in Inloggen & Beveiliging */}
+              <div className="pt-5 border-t border-slate-100 space-y-4 text-xs">
                 <div>
-                  <div className="font-black text-gray-900">Tweefactorauthenticatie (2FA)</div>
-                  <p className="text-gray-500 mt-0.5">Extra beveiliging met een authenticator-app.</p>
+                  <div className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <i className="ph-fill ph-plugs-connected text-emerald-600 text-lg"></i>
+                    <span>Externe inlogmethodes (Google &amp; Microsoft)</span>
+                  </div>
+                  <p className="text-slate-500 mt-0.5 leading-relaxed">
+                    Koppel optioneel je Google- of Microsoft-account om sneller in te loggen zonder wachtwoord in te typen.
+                  </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-slate-100 text-gray-500 text-[11px] font-bold shrink-0">
-                  Binnenkort
-                </span>
-              </div>
-            </div>
-          )}
 
-          {/* TAB 3: EXTERNE INLOGMETHODES */}
-          {activeTab === 'providers' && (
-            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-gray-200 shadow-2xs space-y-5 text-xs">
-              <div>
-                <h2 className="text-base font-black text-gray-900">🔗 Externe inlogmethodes</h2>
-                <p className="text-gray-500 mt-0.5">
-                  Koppel optioneel je Google- of Microsoft-account om sneller in te loggen zonder wachtwoord in te typen.
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                {/* Google */}
-                <div className="p-4 rounded-2xl bg-slate-50 border border-gray-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-white border border-gray-200 flex items-center justify-center font-black text-blue-600 text-base">
-                      G
-                    </div>
-                    <div>
-                      <div className="font-black text-gray-900">Google</div>
-                      <div className="text-[11px] text-gray-500">
-                        {linkedProviders.includes('google') ? 'Gekoppeld aan jouw account' : 'Niet gekoppeld'}
+                <div className="space-y-3">
+                  {/* Google */}
+                  <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center font-black text-emerald-700 text-base">
+                        G
+                      </div>
+                      <div>
+                        <div className="font-extrabold text-slate-900">Google</div>
+                        <div className="text-[11px] text-slate-500">
+                          {linkedProviders.includes('google') ? 'Gekoppeld aan jouw account' : 'Niet gekoppeld'}
+                        </div>
                       </div>
                     </div>
+                    {linkedProviders.includes('google') ? (
+                      <button
+                        type="button"
+                        disabled={updating}
+                        onClick={() => handleUnlink('google')}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold"
+                      >
+                        Ontkoppelen
+                      </button>
+                    ) : (
+                      <div id="google-link-btn-container"></div>
+                    )}
                   </div>
-                  {linkedProviders.includes('google') ? (
-                    <button
-                      type="button"
-                      disabled={updating}
-                      onClick={() => handleUnlink('google')}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold"
-                    >
-                      Ontkoppelen
-                    </button>
-                  ) : (
-                    <div id="google-link-btn-container"></div>
-                  )}
-                </div>
 
-                {/* Microsoft */}
-                <div className="p-4 rounded-2xl bg-slate-50 border border-gray-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-white border border-gray-200 flex items-center justify-center font-black text-indigo-600 text-base">
-                      M
-                    </div>
-                    <div>
-                      <div className="font-black text-gray-900">Microsoft</div>
-                      <div className="text-[11px] text-gray-500">
-                        {linkedProviders.includes('microsoft') ? 'Gekoppeld aan jouw account' : 'Niet gekoppeld'}
+                  {/* Microsoft */}
+                  <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 flex items-center justify-center font-black text-slate-800 text-base">
+                        M
+                      </div>
+                      <div>
+                        <div className="font-extrabold text-slate-900">Microsoft</div>
+                        <div className="text-[11px] text-slate-500">
+                          {linkedProviders.includes('microsoft') ? 'Gekoppeld aan jouw account' : 'Niet gekoppeld'}
+                        </div>
                       </div>
                     </div>
+                    {linkedProviders.includes('microsoft') ? (
+                      <button
+                        type="button"
+                        disabled={updating}
+                        onClick={() => handleUnlink('microsoft')}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold"
+                      >
+                        Ontkoppelen
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={updating}
+                        onClick={handleMicrosoftLink}
+                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold shadow-2xs"
+                      >
+                        Microsoft koppelen
+                      </button>
+                    )}
                   </div>
-                  {linkedProviders.includes('microsoft') ? (
-                    <button
-                      type="button"
-                      disabled={updating}
-                      onClick={() => handleUnlink('microsoft')}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold"
-                    >
-                      Ontkoppelen
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={updating}
-                      onClick={handleMicrosoftLink}
-                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold shadow-2xs"
-                    >
-                      Microsoft koppelen
-                    </button>
-                  )}
                 </div>
-              </div>
 
-              <div className="pt-4 border-t border-gray-100 space-y-2">
-                <div className="font-black text-gray-900">Standaard inlogmethode</div>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { id: 'password', label: '🔑 Wachtwoord' },
-                    ...(linkedProviders.includes('google') ? [{ id: 'google', label: 'Google' }] : []),
-                    ...(linkedProviders.includes('microsoft') ? [{ id: 'microsoft', label: 'Microsoft' }] : [])
-                  ].map(m => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      disabled={updating}
-                      onClick={() => handlePreferenceChange(m.id)}
-                      className={`px-3.5 py-2 rounded-xl border font-bold transition-colors ${
-                        preferredMethod === m.id
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="font-extrabold text-slate-900">Standaard inlogmethode</div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'password', label: '🔑 Wachtwoord' },
+                      ...(linkedProviders.includes('google') ? [{ id: 'google', label: 'Google' }] : []),
+                      ...(linkedProviders.includes('microsoft') ? [{ id: 'microsoft', label: 'Microsoft' }] : [])
+                    ].map(m => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={updating}
+                        onClick={() => handlePreferenceChange(m.id)}
+                        className={`px-3.5 py-2 rounded-xl border font-bold transition-colors ${
+                          preferredMethod === m.id
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* TAB 4: TAAL & REGIO */}
-          {activeTab === 'region' && (
-            <div className="bg-white rounded-2xl p-5 sm:p-6 border border-gray-200 shadow-2xs space-y-4 text-xs">
-              <div>
-                <h2 className="text-base font-black text-gray-900">🌍 Taal &amp; Regio</h2>
-                <p className="text-gray-500 mt-0.5">Weergave-instellingen voor taal en valuta.</p>
-              </div>
-              <div className="divide-y divide-gray-100">
-                <div className="py-3 flex items-center justify-between">
-                  <span className="font-bold text-gray-700">Taal</span>
-                  <span className="font-black text-gray-900">Nederlands (BE / NL)</span>
-                </div>
-                <div className="py-3 flex items-center justify-between">
-                  <span className="font-bold text-gray-700">Standaard valuta</span>
-                  <span className="font-black text-gray-900">EUR (€)</span>
-                </div>
-              </div>
-            </div>
+          {/* TAB: BELEGGINGSINSTELLINGEN (CAP, Broker TOB & Dividend RV, Valuta, Orderregels) */}
+          {activeTab === 'portfolio_settings' && (
+            <PortfolioSettings />
           )}
         </div>
       </div>

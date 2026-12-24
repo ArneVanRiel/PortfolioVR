@@ -479,9 +479,9 @@ function App() {
                   <Link
                     to="/portfolio"
                     className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
-                      location.pathname.startsWith('/portfolio')
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                      location.pathname === '/portfolio' || location.pathname.startsWith('/portfolio/')
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     <i className="ph-fill ph-briefcase text-base"></i>
@@ -493,8 +493,8 @@ function App() {
                     to="/budget"
                     className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
                       location.pathname.startsWith('/budget')
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     <i className="ph-fill ph-wallet text-base"></i>
@@ -506,8 +506,8 @@ function App() {
                     to="/strategy-builder"
                     className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
                       location.pathname.startsWith('/strategy-builder')
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     <i className="ph-fill ph-sliders-horizontal text-base"></i>
@@ -519,8 +519,8 @@ function App() {
                     to="/analysis"
                     className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
                       location.pathname.startsWith('/analysis')
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     <i className="ph-fill ph-chart-line-up text-base"></i>
@@ -532,8 +532,8 @@ function App() {
                     to="/dashboard"
                     className={`px-3.5 py-1.5 rounded-xl text-sm font-bold transition-all flex items-center gap-1.5 ${
                       location.pathname === '/dashboard' || location.pathname === '/'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                     }`}
                   >
                     <i className="ph-fill ph-squares-four text-base"></i>
@@ -670,7 +670,7 @@ function App() {
                       Persoonlijk
                     </div>
                     <Link
-                      to="/profile"
+                      to="/profile?tab=gegevens"
                       onClick={() => setDropdownOpen(false)}
                       className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors text-xs sm:text-sm font-medium"
                     >
@@ -680,7 +680,7 @@ function App() {
 
                     {(isAdmin || permissions.canViewPortfolio !== false) && (
                       <Link
-                        to="/portfolio-settings"
+                        to="/profile?tab=portfolio_settings"
                         onClick={() => setDropdownOpen(false)}
                         className="flex items-center gap-3 px-2.5 py-2 rounded-xl text-slate-700 hover:bg-slate-100 transition-colors text-xs sm:text-sm font-medium"
                       >
@@ -807,7 +807,7 @@ function App() {
               <Route path='/strategy-builder/*' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewStrategyBuilder)) ? <StrategyStudioPage /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
               <Route path='/portfolio' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioManager /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
               <Route path='/budget' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewBudget)) ? <CashflowBudgetPage /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
-              <Route path='/portfolio-settings' element={<ProtectedRoute>{(isAdmin || permissions.canViewPortfolio !== false) ? <PortfolioSettings /> : <Navigate to="/budget" replace />}</ProtectedRoute>} />
+              <Route path='/portfolio-settings' element={<ProtectedRoute><Navigate to="/profile?tab=portfolio_settings" replace /></ProtectedRoute>} />
               <Route path='/admin' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/settings' element={<ProtectedRoute>{isRealAdmin ? <Settings /> : <Navigate to="/portfolio" replace />}</ProtectedRoute>} />
               <Route path='/profile' element={<ProtectedRoute><Profile /></ProtectedRoute>} />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import http from '../../../http-common';
 
@@ -35,10 +35,61 @@ const TransactionsTab = ({
   const navigate = useNavigate();
   const [ledgerMeta, setLedgerMeta] = useState(null);
   const [metaLoading, setMetaLoading] = useState(false);
-  const [showMeldingen, setShowMeldingen] = useState(false);
-  const [showOpbouw, setShowOpbouw] = useState(false);
+  const [showDuplicatesPanel, setShowDuplicatesPanel] = useState(false);
+  const [showCsvTimeline, setShowCsvTimeline] = useState(false);
 
   const uid = localStorage.getItem('userID') || 1;
+
+  // Bereken per broker een groene CSV-tijdlijn (welke maanden al gedekt zijn door geïmporteerde CSV/API-transacties)
+  const brokerCsvTimelines = useMemo(() => {
+    const byBroker = {};
+    (processedTransactions || []).forEach((t) => {
+      const isImported = t.import_source && t.import_source !== 'manual';
+      if (!isImported || !t.purchase_time) return;
+      const d = new Date(t.purchase_time);
+      if (isNaN(d.getTime())) return;
+      const bName = String(t.broker_name || 'Broker').trim();
+      const mKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (!byBroker[bName]) {
+        byBroker[bName] = { name: bName, minDate: d, maxDate: d, monthsSet: new Set(), count: 0 };
+      }
+      if (d < byBroker[bName].minDate) byBroker[bName].minDate = d;
+      if (d > byBroker[bName].maxDate) byBroker[bName].maxDate = d;
+      byBroker[bName].monthsSet.add(mKey);
+      byBroker[bName].count += 1;
+    });
+
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth(); // 0..11
+
+    return Object.values(byBroker).map((b) => {
+      // Bouw de laatste 12 maanden (of vanaf eerste import als die recenter is) als visuele blokjes
+      const months = [];
+      for (let i = 11; i >= 0; i--) {
+        const dt = new Date(curYear, curMonth - i, 1);
+        const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+        const inRange = dt >= new Date(b.minDate.getFullYear(), b.minDate.getMonth(), 1) &&
+                        dt <= new Date(b.maxDate.getFullYear(), b.maxDate.getMonth(), 1);
+        const hasTx = b.monthsSet.has(key);
+        const afterLastImport = dt > new Date(b.maxDate.getFullYear(), b.maxDate.getMonth(), 1);
+        months.push({
+          key,
+          shortLabel: dt.toLocaleDateString('nl-BE', { month: 'short' }).replace('.', ''),
+          year: dt.getFullYear(),
+          covered: inRange || hasTx,
+          hasTx,
+          afterLastImport,
+        });
+      }
+      return {
+        ...b,
+        minLabel: b.minDate.toLocaleDateString('nl-BE', { month: 'short', year: 'numeric' }),
+        maxLabel: b.maxDate.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short', year: 'numeric' }),
+        months,
+      };
+    });
+  }, [processedTransactions]);
 
   const fetchLedgerMeta = async () => {
     try {
@@ -69,258 +120,230 @@ const TransactionsTab = ({
   const manualOtherCount = ledgerMeta?.manual_other_count ?? processedTransactions.filter(t => (!t.import_source || t.import_source === 'manual') && !['BUY', 'SELL'].includes(t.transaction_type)).length;
 
   return (
-    <div className="space-y-6">
-      
-      {/* 1A. COMPACTE MOBIELE ACTIEBALK (GSM-first: transacties direct in beeld!) */}
-      <div className="sm:hidden flex items-center gap-2">
-        {onOpenBrokerSync && (
-          <button
-            type="button"
-            onClick={onOpenBrokerSync}
-            className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm flex items-center justify-center gap-1.5 transition-all"
-          >
-            <i className="ph-bold ph-arrows-clockwise text-sm"></i>
-            <span>CSV / Broker Sync</span>
-          </button>
-        )}
-        {onOpenAddModal && (
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="flex-1 py-2.5 px-3 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs border border-slate-200 shadow-2xs flex items-center justify-center gap-1.5 transition-all"
-          >
-            <i className="ph-bold ph-plus text-sm"></i>
-            <span>Toevoegen</span>
-          </button>
-        )}
-      </div>
-
-      {/* 1B. CALM FINTECH EMERALD GROOTBOEK HEADER (Desktop) */}
-      <div className="hidden sm:flex bg-white p-5 md:p-6 rounded-2xl shadow-sm border border-slate-200/80 flex-col lg:flex-row justify-between items-start lg:items-center gap-5">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[11px] font-extrabold tracking-wide uppercase flex items-center gap-1.5">
-              <i className="ph-fill ph-book-bookmark text-sm"></i>
-              Grootboek
-            </span>
-            <h2 className="text-lg md:text-xl font-extrabold tracking-tight text-slate-900">
-              Transacties &amp; Boekhouding
+    <div className="space-y-3.5">
+      {/* 1. COMPACTE BOVENBALK: Titel, Zoeken, Filters & Acties in 1 strakke kaart */}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <i className="ph-fill ph-list-dashes text-lg text-emerald-600"></i>
+            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
+              Transacties
             </h2>
-          </div>
-          <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
-            Het grootboek is de bron van waarheid voor je posities, rendement en Belgische fiscus (TOB, dividenden &amp; meerwaarde).
-          </p>
-        </div>
-
-        {/* Sync Status Pills & Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-          {/* eToro Sync pill */}
-          <div className="px-3 py-2 bg-[#F7F8FA] border border-slate-200/80 rounded-xl text-xs flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${ledgerMeta?.last_etoro_sync ? 'bg-emerald-500' : 'bg-amber-400'}`}></span>
-            <div>
-              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">eToro</div>
-              <div className="text-[11px] font-bold text-slate-700 tabular-nums">
-                {ledgerMeta?.last_etoro_sync ? formatDate(ledgerMeta.last_etoro_sync) : 'Niet gesynchroniseerd'}
-              </div>
-            </div>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 tabular-nums">
+              {processedTransactions.length}
+            </span>
           </div>
 
-          {/* DeGiro Upload pill */}
-          <div className="px-3 py-2 bg-[#F7F8FA] border border-slate-200/80 rounded-xl text-xs flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${ledgerMeta?.last_degiro_upload ? 'bg-emerald-500' : 'bg-slate-300'}`}></span>
-            <div>
-              <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">DeGiro CSV</div>
-              <div className="text-[11px] font-bold text-slate-700 tabular-nums">
-                {ledgerMeta?.last_degiro_upload ? formatDate(ledgerMeta.last_degiro_upload) : 'Geen upload'}
-              </div>
-            </div>
-          </div>
-
-          {/* Actieknoppen */}
-          <div className="flex items-center gap-2 ml-auto lg:ml-1">
+          <div className="flex items-center gap-2">
             {onOpenBrokerSync && (
               <button
+                type="button"
                 onClick={onOpenBrokerSync}
-                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
-                title="Koppel broker API of upload rekeningoverzicht"
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
               >
-                <i className="ph-bold ph-arrows-clockwise text-sm"></i>
-                Brokers &amp; Sync
+                <i className="ph-bold ph-upload-simple text-sm"></i>
+                <span>CSV / Import</span>
               </button>
             )}
             {onOpenAddModal && (
               <button
+                type="button"
                 onClick={onOpenAddModal}
-                className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs border border-slate-200 transition-all flex items-center gap-1.5"
-                title="Voeg handmatig een transactie toe"
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs border border-slate-200 transition-all flex items-center gap-1.5"
               >
                 <i className="ph-bold ph-plus text-sm"></i>
-                Toevoegen
+                <span>Toevoegen</span>
               </button>
             )}
           </div>
         </div>
-      </div>
 
-      {/* 2. ACCORDION: MELDINGEN BIJ DIT GROOTBOEK (De Belegger stijl) */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-        <button
-          onClick={() => setShowMeldingen(!showMeldingen)}
-          className="w-full px-6 py-4 flex items-center justify-between text-left font-bold text-gray-800 hover:bg-gray-50/80 transition-colors"
-        >
-          <div className="flex items-center gap-2.5 text-sm font-extrabold text-gray-900">
-            <span className={`transform transition-transform duration-200 ${showMeldingen ? 'rotate-180' : ''}`}>
-              ▼
-            </span>
-            <span>Meldingen bij dit grootboek</span>
-            <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md text-xs font-bold">
-              3 meldingen
-            </span>
-          </div>
-          <span className="text-xs text-gray-400 font-medium">
-            {showMeldingen ? 'inklappen' : 'uitklappen'}
-          </span>
-        </button>
-
-        {showMeldingen && (
-          <div className="px-6 pb-5 pt-1 space-y-3 border-t border-gray-100 bg-slate-50/40">
-            {/* Melding 1: Handmatige grootboekregels */}
-            <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-gray-200 shadow-sm text-xs">
-              <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded text-[11px] whitespace-nowrap">
-                meegerekend
-              </span>
-              <div className="text-gray-700 font-medium leading-relaxed">
-                <strong>{manualRowsCount} handmatige grootboekregels</strong> meegerekend ({manualBuyCount} koop, {manualSellCount} verkoop, {manualOtherCount} overig) — handmatige mutaties blijven altijd bewerkbaar.
-              </div>
-            </div>
-
-            {/* Melding 2: Broker imports en datazuiverheid */}
-            <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-gray-200 shadow-sm text-xs">
-              <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold rounded text-[11px] whitespace-nowrap">
-                melding
-              </span>
-              <div className="text-gray-700 font-medium leading-relaxed">
-                <strong>eToro API & DeGiro rekeningoverzichten</strong> geven transacties, posities, aankoopkoersen en gerealiseerde winst direct door. Deze geïmporteerde regels worden vergrendeld (🔒) zodat externe data niet per ongeluk corrupt raakt.
-              </div>
-            </div>
-
-            {/* Melding 3: Grootboek is de waarheid */}
-            <div className="flex items-start gap-3 p-3 bg-white rounded-xl border border-gray-200 shadow-sm text-xs">
-              <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-100 font-bold rounded text-[11px] whitespace-nowrap">
-                grootboek
-              </span>
-              <div className="text-gray-700 font-medium leading-relaxed">
-                <strong>Het grootboek is de waarheid</strong> — alle meldingen en berekeningen zijn gebaseerd op deze zuivere historie. Klopt er iets niet? Boek een correctie via <strong>+ Toevoegen</strong> of laad een recenter overzicht op. De app past je historie nooit stilzwijgend aan.
-              </div>
-            </div>
-
-            {/* Subtitle footer notice */}
-            <div className="text-[11px] text-gray-500 pt-1 leading-relaxed">
-              Laatste handmatige mutatie: <strong>{ledgerMeta?.last_manual_edit ? formatDate(ledgerMeta.last_manual_edit) : 'Nog geen handmatige mutaties'}</strong>.
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 3. ACCORDION: ZO IS JE GROOTBOEK OPGEBOUWD (De Belegger stijl) */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-        <button
-          onClick={() => setShowOpbouw(!showOpbouw)}
-          className="w-full px-6 py-4 flex items-center justify-between text-left font-bold text-gray-800 hover:bg-gray-50/80 transition-colors"
-        >
-          <div className="flex items-center gap-2.5 text-sm font-extrabold text-gray-900">
-            <span className={`transform transition-transform duration-200 ${showOpbouw ? 'rotate-180' : ''}`}>
-              ▼
-            </span>
-            <span>Zo is je grootboek opgebouwd ({ledgerMeta?.total_transactions || processedTransactions.length} punten)</span>
-          </div>
-          <span className="text-xs text-gray-400 font-medium">
-            {showOpbouw ? 'inklappen' : 'uitklappen'}
-          </span>
-        </button>
-
-        {showOpbouw && (
-          <div className="px-6 pb-5 pt-1 space-y-2 border-t border-gray-100 bg-slate-50/40 text-xs text-gray-700 font-medium leading-relaxed">
-            <ol className="list-decimal list-inside space-y-1.5 pl-1">
-              <li>
-                <strong>Totaal geregistreerde transacties:</strong> {ledgerMeta?.total_transactions || processedTransactions.length} regels in het grootboek.
-              </li>
-              <li>
-                <strong>Aandelen- en ETF orders:</strong> {ledgerMeta?.buy_count || 0} aankopen en {ledgerMeta?.sell_count || 0} verkopen verwerkt.
-              </li>
-              <li>
-                <strong>Dividenden:</strong> {ledgerMeta?.dividend_count || 0} dividendboekingen geregistreerd.
-              </li>
-              <li>
-                <strong>Stortingen & Opnames:</strong> {ledgerMeta?.deposit_count || 0} stortingen en {ledgerMeta?.withdrawal_count || 0} opnames verwerkt.
-              </li>
-              <li>
-                <strong>Automatisch gesynchroniseerd / geïmporteerd:</strong> {ledgerMeta?.imported_count || 0} regels via broker API of rekeningoverzicht (onveranderlijk beveiligd).
-              </li>
-              <li>
-                <strong>Zelf geboekt (handmatig):</strong> {manualRowsCount} handmatig ingevoerde regels (volledig bewerkbaar en te corrigeren).
-              </li>
-            </ol>
-          </div>
-        )}
-      </div>
-
-      {/* 4. SEARCH & FILTERS BAR */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col md:flex-row justify-between items-stretch md:items-center gap-4">
-        <h3 className="text-base font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-          <i className="ph-bold ph-list-dashes text-lg text-emerald-600"></i>
-          Transactiehistorie
-        </h3>
-        
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-          {/* Search bar */}
-          <div className="relative min-w-[200px]">
+        {/* Zoek- & Filterbalk direct eronder */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2.5 border-t border-slate-100">
+          <div className="relative flex-1 min-w-[180px]">
             <i className="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
             <input 
               type="text" 
-              placeholder="Zoek aandeel of ISIN..." 
+              placeholder="Zoek aandeel, ticker of ISIN..." 
               value={transSearch} 
               onChange={(e) => {
                 setTransSearch(e.target.value);
                 setTransCurrentPage(1);
               }} 
-              className="pl-9 pr-4 py-2 w-full bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
+              className="pl-9 pr-4 py-1.5 w-full bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
             />
           </div>
 
-          {/* Type Filter */}
-          <select
-            value={transTypeFilter}
-            onChange={(e) => {
-              setTransTypeFilter(e.target.value);
-              setTransCurrentPage(1);
-            }}
-            className="px-3 py-2 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer transition-all"
-          >
-            <option value="">Alle Types</option>
-            <option value="BUY">BUY</option>
-            <option value="SELL">SELL</option>
-            <option value="DIVIDEND">DIVIDEND</option>
-            <option value="DEPOSIT">DEPOSIT</option>
-            <option value="WITHDRAWAL">WITHDRAWAL</option>
-          </select>
+          <div className="flex items-center gap-2">
+            <select
+              value={transTypeFilter}
+              onChange={(e) => {
+                setTransTypeFilter(e.target.value);
+                setTransCurrentPage(1);
+              }}
+              className="flex-1 sm:flex-none px-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer"
+            >
+              <option value="">Alle Types</option>
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+              <option value="DIVIDEND">DIVIDEND</option>
+              <option value="DEPOSIT">DEPOSIT</option>
+              <option value="WITHDRAWAL">WITHDRAWAL</option>
+            </select>
 
-          {/* Platform Filter */}
-          <select
-            value={transPlatformFilter}
-            onChange={(e) => {
-              setTransPlatformFilter(e.target.value);
-              setTransCurrentPage(1);
-            }}
-            className="px-3 py-2 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer transition-all"
-          >
-            <option value="">Alle Platforms</option>
-            {availablePlatforms.map(plat => (
-              <option key={plat} value={plat}>{plat}</option>
-            ))}
-          </select>
+            <select
+              value={transPlatformFilter}
+              onChange={(e) => {
+                setTransPlatformFilter(e.target.value);
+                setTransCurrentPage(1);
+              }}
+              className="flex-1 sm:flex-none px-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-bold text-slate-600 outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 cursor-pointer"
+            >
+              <option value="">Alle Brokers</option>
+              {availablePlatforms.map(plat => (
+                <option key={plat} value={plat}>{plat}</option>
+              ))}
+            </select>
+
+            {brokerCsvTimelines.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowCsvTimeline((p) => !p)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 shrink-0 ${
+                  showCsvTimeline
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title="Toon welke maanden al door CSV/API zijn gedekt"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span className="hidden sm:inline">CSV Tijdlijn</span>
+                <i className={`ph-bold ${showCsvTimeline ? 'ph-caret-up' : 'ph-caret-down'} text-[11px]`}></i>
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Uitklapbare groene CSV-tijdlijn (standaard ingeklapt zodat de tabel direct bovenaan staat!) */}
+        {showCsvTimeline && brokerCsvTimelines.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 space-y-2.5 animate-fade-in">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500">
+              <span className="font-bold text-slate-700">CSV &amp; Import Dekking (laatste 12 maanden)</span>
+              <span>Groen = al opgeladen • Dubbele rijen worden automatisch overgeslagen.</span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              {brokerCsvTimelines.map((bt) => (
+                <div key={bt.name} className="p-3 rounded-xl bg-[#F7F8FA] border border-slate-200/80 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold text-slate-900">{bt.name}</span>
+                    <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                      {bt.minLabel} → {bt.maxLabel} ({bt.count})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-12 gap-1">
+                    {bt.months.map((m) => (
+                      <div
+                        key={m.key}
+                        title={`${m.shortLabel} ${m.year}: ${m.covered ? (m.hasTx ? 'CSV opgeladen (met transacties)' : 'Binnen opgeladen CSV-periode') : 'Nog geen CSV voor deze maand'}`}
+                        className="flex flex-col items-center gap-0.5"
+                      >
+                        <div
+                          className={`w-full h-2 rounded-full transition-colors ${
+                            m.covered
+                              ? (m.hasTx ? 'bg-emerald-600' : 'bg-emerald-300')
+                              : 'bg-slate-200'
+                          }`}
+                        />
+                        <span className="text-[9px] font-bold text-slate-400 uppercase">{m.shortLabel.slice(0, 1)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* 3. COMPACTE MELDING VOOR MOGELIJKE DUPLICATEN (Enkel zichtbaar als er echt iets na te kijken is) */}
+      {!loading && potentialDuplicates.length > 0 && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl overflow-hidden shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setShowDuplicatesPanel((p) => !p)}
+            className="w-full px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-amber-50 transition-colors"
+          >
+            <div className="flex items-center gap-2.5 text-xs">
+              <i className="ph-fill ph-warning-circle text-amber-600 text-lg shrink-0"></i>
+              <span className="font-extrabold text-amber-950">
+                {potentialDuplicates.length} mogelijke {potentialDuplicates.length === 1 ? 'duplicaat' : 'duplicaten'} gevonden
+              </span>
+              <span className="hidden sm:inline text-amber-800/80">
+                (bijv. handmatig ingevoerd én later via CSV opgeladen)
+              </span>
+            </div>
+            <span className="text-xs font-bold text-amber-800 shrink-0">
+              {showDuplicatesPanel ? 'Verbergen ▲' : 'Nakijken ▼'}
+            </span>
+          </button>
+
+          {showDuplicatesPanel && (
+            <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-amber-200/70">
+              <div className="overflow-x-auto rounded-xl border border-amber-200/70 bg-white mt-2">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-amber-50/60 border-b border-amber-100">
+                      <th className="px-3 py-2.5 text-[11px] font-bold text-amber-900 uppercase">Datum</th>
+                      <th className="px-3 py-2.5 text-[11px] font-bold text-amber-900 uppercase">Asset</th>
+                      <th className="px-3 py-2.5 text-[11px] font-bold text-amber-900 uppercase">Herkomst</th>
+                      <th className="px-3 py-2.5 text-[11px] font-bold text-amber-900 uppercase">Aantal / Prijs</th>
+                      {!isDemo && <th className="px-3 py-2.5 text-right text-[11px] font-bold text-amber-900 uppercase">Actie</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-amber-50 text-xs">
+                    {potentialDuplicates.map((t, idx) => (
+                      <tr key={idx} className="hover:bg-amber-50/30">
+                        <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-600 tabular-nums">
+                          {new Date(t.purchase_time).toLocaleDateString('nl-BE')}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap font-extrabold text-slate-900">
+                          {['DEPOSIT', 'WITHDRAWAL'].includes(t.transaction_type) ? 'Cash' : t.ticker_symbol}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
+                          {t.import_source && t.import_source !== 'manual' ? '🔒 CSV / API' : 'Handmatig'}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-700 tabular-nums privacy-blur">
+                          {isIncognito ? '••••' : t.quantity} @ {formatCurrency(t.price, t.currency || 'EUR')}
+                        </td>
+                        {!isDemo && (
+                          <td className="px-3 py-2.5 whitespace-nowrap text-right">
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDismissDuplicate(t.id)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-emerald-700 hover:border-emerald-200 font-bold text-[11px]"
+                              >
+                                Geen duplicaat
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setTransactionToDelete(t)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 font-bold text-[11px]"
+                              >
+                                Verwijder
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 5. MAIN TRANSACTIONS TABLE (Mobiele kaarten op GSM, volledige tabel op desktop) */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
@@ -680,93 +703,6 @@ const TransactionsTab = ({
         )}
       </div>
 
-      {/* 6. POTENTIAL DUPLICATES SECTION */}
-      {!loading && potentialDuplicates.length > 0 && (
-        <div className="bg-amber-50/50 border border-amber-200/70 p-6 rounded-xl shadow-sm">
-          <h3 className="text-sm font-bold text-amber-800 flex items-center gap-1.5 mb-1">
-            <i className="ph-fill ph-warning-circle text-lg"></i>
-            Mogelijke duplicaten gevonden
-          </h3>
-          <p className="text-xs text-amber-700/80 font-semibold mb-4 leading-relaxed max-w-4xl">
-            De onderstaande transacties lijken sterk op elkaar (zelfde datum, aandeel en totale inlegwaarde). Dit kan wijzen op een per ongeluk dubbel ingevoerde transactie of een <strong>Stock Split</strong>. Controleer en verwijder de onjuiste rij of markeer deze als geen duplicaat.
-          </p>
-          
-          <div className="overflow-x-auto rounded-lg border border-amber-100 shadow-sm bg-white">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-amber-50/50 border-b border-amber-100">
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Datum</th>
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Aandeel</th>
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Type</th>
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Herkomst</th>
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Platform</th>
-                  <th className="px-4 py-3 text-xs font-bold text-amber-800 uppercase tracking-wider">Aantal / Prijs</th>
-                  {!isDemo && <th className="px-4 py-3 text-right text-xs font-bold text-amber-800 uppercase tracking-wider">Acties</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-amber-50">
-                {potentialDuplicates.map((t, idx) => (
-                  <tr key={idx} className="hover:bg-amber-50/20 transition-colors">
-                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-semibold text-gray-500">
-                      {new Date(t.purchase_time).toLocaleDateString('nl-BE')} {new Date(t.purchase_time).toLocaleTimeString('nl-BE', {hour: '2-digit', minute:'2-digit'})}
-                    </td>
-                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-bold text-gray-800">
-                      {['DEPOSIT', 'WITHDRAWAL'].includes(t.transaction_type) ? 'Cash' : t.ticker_symbol}
-                    </td>
-                    <td className="px-4 py-3.5 whitespace-nowrap">
-                      <span className={`px-2 py-0.5 inline-flex text-[9px] font-bold rounded ${
-                        t.transaction_type === 'BUY' ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'
-                      }`}>
-                        {t.transaction_type}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-medium text-gray-500">
-                      {t.import_source && t.import_source !== 'manual' ? 'Geïmporteerd' : 'Zelf geboekt'}
-                    </td>
-                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-bold text-gray-600">
-                      {t.broker_name || <span className="text-gray-300 font-medium">Onbekend</span>}
-                    </td>
-                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-semibold text-gray-600">
-                      <span className="privacy-blur">{isIncognito ? '••••••' : t.quantity}</span> <span className="text-gray-400 mx-0.5">@</span> <span className="privacy-blur">{formatCurrency(t.price, t.currency || ((t.ticker_symbol && (t.ticker_symbol.endsWith('.DE') || t.ticker_symbol.endsWith('.AS') || t.ticker_symbol.endsWith('.BR'))) ? 'EUR' : 'USD'))}</span>
-                      {t._hasVariance && !t._isPossibleSplit && (
-                        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-600" title="Prijs wijkt af van de andere duplicaten in deze groep">
-                          Δ {formatCurrency(t._varianceAmount)}
-                        </span>
-                      )}
-                      {t._isPossibleSplit && (
-                        <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-700" title="Let op: Dit lijkt op een dubbele boeking door een stock split! Verwijder de transactie met de oude (hoge) prijs.">
-                          Mogelijke Stock Split
-                        </span>
-                      )}
-                    </td>
-                    {!isDemo && (
-                      <td className="px-4 py-3.5 whitespace-nowrap text-right text-xs">
-                        <div className="flex justify-end gap-2">
-                          <button 
-                            onClick={() => handleDismissDuplicate(t.id)} 
-                            className="bg-white border border-gray-200 text-gray-500 hover:text-emerald-600 hover:border-emerald-200 px-2.5 py-1 rounded transition-all font-bold shadow-sm flex items-center gap-1"
-                            title="Markeer als geen duplicaat"
-                          >
-                            <i className="ph ph-check-circle text-sm"></i>
-                            Geen duplicaat
-                          </button>
-                          <button 
-                            onClick={() => setTransactionToDelete(t)} 
-                            className="bg-rose-50 border border-rose-100 text-rose-600 hover:bg-rose-100 px-2.5 py-1 rounded transition-all font-bold" 
-                            title="Verwijderen"
-                          >
-                            Verwijderen
-                          </button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

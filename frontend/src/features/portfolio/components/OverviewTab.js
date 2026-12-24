@@ -3,6 +3,21 @@ import { Doughnut } from 'react-chartjs-2';
 import { useNavigate } from 'react-router-dom';
 import http from '../../../http-common';
 import toast from 'react-hot-toast';
+import StockLogo from '../../../components/ui/StockLogo';
+
+const HOLDINGS_COLUMN_OPTIONS = [
+  { key: 'asset_type', label: 'Type (Aandeel / ETF)', defaultFree: false },
+  { key: 'primary_broker', label: 'Broker', defaultFree: true },
+  { key: 'quantity', label: 'Aantal', defaultFree: true },
+  { key: 'total_invested', label: 'Inleg / GAK', defaultFree: true },
+  { key: 'value', label: 'Waarde / Koers', defaultFree: true },
+  { key: 'cumulative_dividends', label: 'Div. Ontvangen', defaultFree: false },
+  { key: 'dividend_yield', label: 'Div. Yield', defaultFree: false },
+  { key: 'dividend_growth', label: 'Div. Groei', defaultFree: false },
+  { key: 'gainLoss', label: 'P/L Rendement', defaultFree: true },
+  { key: 'irr', label: 'IRR', defaultFree: false },
+  { key: 'weight', label: 'Weging (%)', defaultFree: true },
+];
 
 const CAT_COLORS = {
   'Funds': { bg: '#059669', text: 'text-emerald-600', border: 'border-emerald-500' },
@@ -116,14 +131,70 @@ const OverviewTab = ({
   brokerTotals = [],
   setIsBrokerSyncOpen,
   strategyPortfoliosData = null,
-  onRefreshStrategyPortfolios
+  onRefreshStrategyPortfolios,
+  canUseAdvancedOverview = false,
+  canViewAnalysis = false
 }) => {
   const navigate = useNavigate();
 
-  // Groeperingsmodus: 'holdings' | 'assettype' | 'broker' | 'sector' | 'currencies'
-  const [donutGroupBy, setDonutGroupBy] = useState('assettype');
+  // Groeperingsmodus: voor Gratis altijd 'holdings'; voor Premium/Admin vrij te kiezen via compacte dropdown
+  const [donutGroupBy, setDonutGroupBy] = useState(() => (canUseAdvancedOverview ? 'assettype' : 'holdings'));
+  const [showTimeMachine, setShowTimeMachine] = useState(false);
+  const [showColumnsMenu, setShowColumnsMenu] = useState(false);
+
+  const uidKey = localStorage.getItem('userID') || 'default';
+  const getDefaultColumns = (advanced) => {
+    const obj = {};
+    HOLDINGS_COLUMN_OPTIONS.forEach((c) => {
+      obj[c.key] = advanced ? true : c.defaultFree;
+    });
+    return obj;
+  };
+  const [visibleCols, setVisibleCols] = useState(() => {
+    try {
+      const raw = localStorage.getItem(`overview_visible_columns_${uidKey}`);
+      if (raw) return { ...getDefaultColumns(canUseAdvancedOverview), ...JSON.parse(raw) };
+    } catch {}
+    return getDefaultColumns(canUseAdvancedOverview);
+  });
+
+  const toggleColumnVisibility = (colKey) => {
+    setVisibleCols((prev) => {
+      const next = { ...prev, [colKey]: !prev[colKey] };
+      try { localStorage.setItem(`overview_visible_columns_${uidKey}`, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
+  const resetColumnsToDefault = () => {
+    const def = getDefaultColumns(canUseAdvancedOverview);
+    setVisibleCols(def);
+    try { localStorage.removeItem(`overview_visible_columns_${uidKey}`); } catch {}
+  };
   // Meervoudige selectie van groepen (vinkjes in de verdeling)
   const [selectedGroups, setSelectedGroups] = useState([]);
+
+  useEffect(() => {
+    const onFilterByHolding = (e) => {
+      const ticker = e?.detail?.ticker;
+      if (!ticker) return;
+      if (setHoldingsSearch) setHoldingsSearch(ticker);
+      setDonutGroupBy('holdings');
+      setSelectedGroups([ticker]);
+    };
+    window.addEventListener('filterOverviewByHolding', onFilterByHolding);
+    return () => window.removeEventListener('filterOverviewByHolding', onFilterByHolding);
+  }, [setHoldingsSearch]);
+
+  useEffect(() => {
+    if (!canUseAdvancedOverview) {
+      if (donutGroupBy !== 'holdings') {
+        setDonutGroupBy('holdings');
+        setSelectedGroups([]);
+      }
+      if (showTimeMachine) setShowTimeMachine(false);
+    }
+  }, [canUseAdvancedOverview, donutGroupBy, showTimeMachine]);
 
   const [selectedHoldingForModal, setSelectedHoldingForModal] = useState(null);
   const [stockAllocPcts, setStockAllocPcts] = useState({});
@@ -757,118 +828,100 @@ const OverviewTab = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* 🧭 DESKTOP COMMON HEADER: Groepering bovenaan + Datum Tijdmachine BALK direct op de pagina */}
-      <div className="hidden md:flex flex-col gap-3.5 bg-white p-4 rounded-2xl border border-gray-200/90 shadow-2xs">
-        {/* Rij 1: Groepering opties (links) + Actuele Datum status (rechts) */}
-        <div className="flex items-center justify-between gap-4 flex-wrap">
-          {/* Groeperingsknoppen */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider mr-1 flex items-center gap-1.5">
-              <i className="ph-bold ph-squares-four text-sm text-gray-500"></i>
-              <span>Groepering:</span>
-            </span>
-            {[
-              { id: 'holdings', label: 'Holdings', icon: '💎' },
-              { id: 'assettype', label: 'Assettype', icon: '📁' },
-              { id: 'strategy', label: 'Strategie / Doel', icon: '🎯' },
-              { id: 'broker', label: 'Broker', icon: '🏦' },
-              { id: 'sector', label: 'Sector', icon: '🌐' },
-              { id: 'currencies', label: 'Currencies', icon: '💱' }
-            ].map(grp => {
-              const isActive = donutGroupBy === grp.id;
-              return (
-                <button
-                  key={grp.id}
-                  type="button"
-                  onClick={() => {
-                    setDonutGroupBy(grp.id);
-                    setSelectedGroups([]); // reset selectie bij wisselen van groepering
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border ${
-                    isActive
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-2xs font-black'
-                      : 'bg-gray-50 hover:bg-gray-100 text-gray-700 border-gray-200'
-                  }`}
-                >
-                  <span>{grp.icon}</span>
-                  <span>{grp.label}</span>
-                  {isActive && selectedGroups.length > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-500 text-white font-black">
-                      {selectedGroups.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Datum Status Badge */}
+    <div className="space-y-5">
+      {/* 🧭 RUSTIGE TOOLBAR (ENKEL VOOR PREMIUM / ADMIN): 1 compacte Groepering-dropdown + 1 inklapbare Tijdmachine-knop */}
+      {canUseAdvancedOverview && (
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Compacte Groepering Dropdown (1 controle i.p.v. 6 drukke knoppen) */}
           <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Datum:</span>
-            <span className={`px-3 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 border ${
-              isViewingHistoricalDate
-                ? 'bg-amber-50 text-amber-800 border-amber-300 ring-2 ring-amber-200'
-                : 'bg-emerald-50 text-emerald-800 border-emerald-300'
-            }`}>
-              <i className="ph-fill ph-calendar-blank text-sm"></i>
-              <span>{activeTimeMachinePoint?.date || 'Vandaag (Live)'}</span>
-              {isViewingHistoricalDate ? (
-                <span className="text-[10px] bg-amber-600 text-white px-1.5 py-0.2 rounded-md uppercase ml-1">
-                  Historisch
-                </span>
-              ) : (
-                <span className="text-[10px] bg-emerald-600 text-white px-1.5 py-0.2 rounded-md uppercase ml-1">
-                  Live
-                </span>
-              )}
-            </span>
+            <label className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
+              <i className="ph-fill ph-squares-four text-emerald-600 text-sm"></i>
+              <span>Groeperen op:</span>
+            </label>
+            <select
+              value={donutGroupBy}
+              onChange={(e) => {
+                setDonutGroupBy(e.target.value);
+                setSelectedGroups([]);
+              }}
+              className="px-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-extrabold text-slate-800 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none cursor-pointer"
+            >
+              <option value="holdings">Holdings</option>
+              <option value="assettype">Assettype</option>
+              <option value="strategy">Strategie / Doel</option>
+              <option value="broker">Broker</option>
+              <option value="sector">Sector</option>
+              <option value="currencies">Valuta</option>
+            </select>
+            {selectedGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedGroups([])}
+                className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold hover:bg-emerald-100"
+              >
+                Wis filter ({selectedGroups.length})
+              </button>
+            )}
           </div>
-        </div>
 
-        {/* Rij 2: Datum & Tijdmachine Navigatiebalk (Direct op de pagina: Start, Vorige, Slider, Volgende, Live, Jaren) */}
-        <div className="pt-3 border-t border-gray-100 space-y-2.5">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            {/* Stepper knoppen */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={jumpToStart}
-                className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1 border border-gray-200"
-                title="Naar allereerste transactiedatum"
-              >
-                <span>⏮ Start</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={jumpToPrevTrade}
-                className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1 border border-gray-200"
-                title="Vorige transactie"
-              >
-                <span>◀ Vorige</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={jumpToNextTrade}
-                className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1 border border-gray-200"
-                title="Volgende transactie"
-              >
-                <span>Volgende ▶</span>
-              </button>
-
+          {/* Inklapbare Tijdmachine Toggle Knop */}
+          <div className="flex items-center gap-2">
+            {isViewingHistoricalDate && (
               <button
                 type="button"
                 onClick={jumpToLive}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-2xs flex items-center gap-1.5 border ${
-                  isViewingHistoricalDate
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                }`}
-                title="Reset naar vandaag (Live weergave)"
+                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-all"
               >
-                <span>{isViewingHistoricalDate ? '↺ Naar Live' : '✓ Live (Vandaag)'}</span>
+                ↺ Naar Live
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowTimeMachine(prev => !prev)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all ${
+                isViewingHistoricalDate
+                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  : showTimeMachine
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+              title="Bekijk je portefeuille op een eerdere datum"
+            >
+              <i className="ph-fill ph-clock-counter-clockwise text-sm text-emerald-600"></i>
+              <span className="tabular-nums">
+                {isViewingHistoricalDate ? activeTimeMachinePoint?.date : 'Tijdmachine (Live)'}
+              </span>
+              <i className={`ph-bold ${showTimeMachine ? 'ph-caret-up' : 'ph-caret-down'} text-[11px] text-slate-400`}></i>
+            </button>
+          </div>
+        </div>
+
+        {/* Uitklapbare Tijdmachine (standaard verborgen voor een rustig scherm!) */}
+        {showTimeMachine && (
+        <div className="pt-3 border-t border-slate-100 space-y-2.5 animate-fade-in">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={jumpToStart}
+                className="px-2.5 py-1.5 bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200"
+              >
+                ⏮ Start
+              </button>
+              <button
+                type="button"
+                onClick={jumpToPrevTrade}
+                className="px-2.5 py-1.5 bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200"
+              >
+                ◀ Vorige
+              </button>
+              <button
+                type="button"
+                onClick={jumpToNextTrade}
+                className="px-2.5 py-1.5 bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200"
+              >
+                Volgende ▶
               </button>
 
               {timeline.length > 0 && (
@@ -902,7 +955,6 @@ const OverviewTab = ({
             {/* Jaren Snelle Selectie */}
             {availableYears.length > 0 && (
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="text-[11px] font-bold text-gray-400 mr-1">Jaar:</span>
                 {availableYears.map(yr => {
                   const isCurrentYear = activeTimeMachinePoint?.date?.startsWith(yr);
                   return (
@@ -910,10 +962,10 @@ const OverviewTab = ({
                       key={yr}
                       type="button"
                       onClick={() => jumpToYear(yr)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-all border ${
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all border tabular-nums ${
                         isCurrentYear
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                          : 'bg-gray-50 hover:bg-gray-100 text-gray-700 border-gray-200'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 border-slate-200'
                       }`}
                     >
                       {yr}
@@ -924,12 +976,11 @@ const OverviewTab = ({
             )}
           </div>
 
-          {/* Slider input over de hele breedte */}
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 tabular-nums">
-              <span>{timeline[0]?.date || 'Eerste transactie'}</span>
+              <span>{timeline[0]?.date || 'Start'}</span>
               <span className="font-extrabold text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 text-xs">
-                📅 Geselecteerde datum: {activeTimeMachinePoint?.date || 'Vandaag'}
+                {activeTimeMachinePoint?.date || 'Vandaag'}
               </span>
               <span>Heden ({timeline[timeline.length - 1]?.date})</span>
             </div>
@@ -940,16 +991,13 @@ const OverviewTab = ({
               max={Math.max(0, timeline.length - 1)}
               value={typeof timelineSliderIdx === 'number' ? timelineSliderIdx : Math.max(0, timeline.length - 1)}
               onChange={(e) => setTimelineSliderIdx && setTimelineSliderIdx(Number(e.target.value))}
-              className="w-full h-2.5 bg-emerald-100 rounded-lg appearance-none cursor-pointer accent-emerald-600"
+              className="w-full h-2 bg-emerald-100 rounded-lg appearance-none cursor-pointer accent-emerald-600"
             />
           </div>
 
-          {/* Transacties op de gekozen dag (direct zichtbaar op de pagina!) */}
           {Array.isArray(activeTimeMachinePoint?.tradesOnDate) && activeTimeMachinePoint.tradesOnDate.length > 0 && (
-            <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-2.5 flex items-center gap-2 flex-wrap text-xs animate-fade-in">
-              <span className="font-black text-amber-950 flex items-center gap-1 shrink-0">
-                <span>⚡ Transacties op {activeTimeMachinePoint.date}:</span>
-              </span>
+            <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-2.5 flex items-center gap-2 flex-wrap text-xs">
+              <span className="font-bold text-amber-950 shrink-0">⚡ Transacties op {activeTimeMachinePoint.date}:</span>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {activeTimeMachinePoint.tradesOnDate.map((tr, idx) => (
                   <span
@@ -959,10 +1007,10 @@ const OverviewTab = ({
                         ? 'bg-emerald-100 text-emerald-950 border-emerald-300'
                         : tr.type === 'SELL'
                           ? 'bg-rose-100 text-rose-950 border-rose-300'
-                          : 'bg-purple-100 text-purple-950 border-purple-300'
+                          : 'bg-amber-100 text-amber-950 border-amber-300'
                     }`}
                   >
-                    {tr.type === 'BUY' ? '🟢 KOOP' : tr.type === 'SELL' ? '🔴 VERKOOP' : '💰 DIVIDEND'}{' '}
+                    {tr.type === 'BUY' ? 'KOOP' : tr.type === 'SELL' ? 'VERKOOP' : 'DIVIDEND'}{' '}
                     {tr.quantity}x {tr.ticker} ({tr.broker_name || 'Broker'})
                   </span>
                 ))}
@@ -970,117 +1018,9 @@ const OverviewTab = ({
             </div>
           )}
         </div>
+        )}
       </div>
-
-      {/* 📱 GSM/IPHONE COMMON HEADER: Compactere weergave op mobiel */}
-      <div className="block md:hidden space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xl font-black text-gray-900 tracking-tight">Common</h2>
-          <span className="text-xs font-black px-2.5 py-1 rounded-xl bg-gray-100 text-gray-800">
-            📅 {activeTimeMachinePoint?.date || 'Vandaag'}
-          </span>
-        </div>
-
-        {/* Datum slider en snelle knoppen op mobiel */}
-        <div className="bg-white p-3 rounded-2xl border border-gray-200 shadow-2xs space-y-2">
-          <div className="flex items-center justify-between gap-1">
-            <button
-              type="button"
-              onClick={jumpToStart}
-              className="px-2 py-1 bg-gray-100 text-gray-800 rounded-lg text-[11px] font-bold"
-            >
-              ⏮ Start
-            </button>
-            <button
-              type="button"
-              onClick={jumpToPrevTrade}
-              className="px-2 py-1 bg-gray-100 text-gray-800 rounded-lg text-[11px] font-bold"
-            >
-              ◀ Vorige
-            </button>
-            <button
-              type="button"
-              onClick={jumpToNextTrade}
-              className="px-2 py-1 bg-gray-100 text-gray-800 rounded-lg text-[11px] font-bold"
-            >
-              Volgende ▶
-            </button>
-            <button
-              type="button"
-              onClick={jumpToLive}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                isViewingHistoricalDate ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-              }`}
-            >
-              {isViewingHistoricalDate ? '↺ Live' : '✓ Live'}
-            </button>
-          </div>
-
-          {/* Jaren Snelle Selectie op GSM */}
-          {availableYears.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 border-t border-b border-gray-100">
-              <span className="text-[10px] font-bold text-gray-400 mr-0.5 shrink-0">Jaar:</span>
-              {availableYears.map(yr => {
-                const isCurrentYear = activeTimeMachinePoint?.date?.startsWith(yr);
-                return (
-                  <button
-                    key={yr}
-                    type="button"
-                    onClick={() => jumpToYear(yr)}
-                    className={`px-2.5 py-0.8 rounded-lg text-xs font-bold shrink-0 transition-all border ${
-                      isCurrentYear
-                        ? 'bg-slate-900 text-white border-slate-900 shadow-2xs font-black'
-                        : 'bg-gray-50 hover:bg-gray-100 text-gray-700 border-gray-200'
-                    }`}
-                  >
-                    {yr}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0, timeline.length - 1)}
-            value={typeof timelineSliderIdx === 'number' ? timelineSliderIdx : Math.max(0, timeline.length - 1)}
-            onChange={(e) => setTimelineSliderIdx && setTimelineSliderIdx(Number(e.target.value))}
-            className="w-full h-2 bg-emerald-100 rounded-lg appearance-none cursor-pointer accent-emerald-600"
-          />
-        </div>
-
-        {/* Groeperingszone op mobiel */}
-        <div className="bg-white p-2.5 rounded-2xl border border-gray-200 shadow-2xs">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {[
-              { id: 'holdings', label: 'Holdings', icon: '💎' },
-              { id: 'assettype', label: 'Assettype', icon: '📁' },
-              { id: 'strategy', label: 'Strategie / Doel', icon: '🎯' },
-              { id: 'broker', label: 'Broker', icon: '🏦' },
-              { id: 'sector', label: 'Sector', icon: '🌐' },
-              { id: 'currencies', label: 'Currencies', icon: '💱' }
-            ].map(grp => {
-              const isActive = donutGroupBy === grp.id;
-              return (
-                <button
-                  key={grp.id}
-                  type="button"
-                  onClick={() => {
-                    setDonutGroupBy(grp.id);
-                    setSelectedGroups([]);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 border ${
-                    isActive ? 'bg-slate-900 text-white border-slate-900' : 'bg-gray-100 text-gray-700 border-gray-200'
-                  }`}
-                >
-                  {grp.icon} {grp.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* 📊 MOBIELE ALLOCATIE BALK */}
       <div className="block md:hidden bg-white p-4 rounded-2xl shadow-sm border border-gray-200 space-y-3">
@@ -1343,78 +1283,6 @@ const OverviewTab = ({
         </div>
       </div>
 
-      {/* 💰 CASH DETAIL OVERZICHT (Alleen zichtbaar wanneer Cash is aangeduid in de verdeling) */}
-      {isCashSelected && (
-        <div className="bg-white rounded-2xl p-5 border border-purple-200 shadow-sm space-y-4 animate-fade-in">
-          <div className="flex items-center justify-between border-b border-purple-100 pb-3 flex-wrap gap-2">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-lg">
-                <i className="ph-fill ph-wallet"></i>
-              </div>
-              <div>
-                <h4 className="text-base font-black text-gray-900">Overzicht Cash Saldi &amp; Platformen</h4>
-                <p className="text-xs text-gray-500">Waar uw beschikbare liquiditeiten zich momenteel bevinden</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-black px-3 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-xl privacy-blur">
-                Totaal: {formatCurrency(effectiveCash)}
-              </span>
-              {setIsBrokerSyncOpen && (
-                <button
-                  type="button"
-                  onClick={() => setIsBrokerSyncOpen(true)}
-                  className="px-3 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
-                >
-                  <i className="ph-fill ph-plug-charging text-amber-500 text-sm"></i>
-                  <span>Koppelingen</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* DEGIRO Cash */}
-            <div className="p-3.5 bg-blue-50/60 rounded-xl border border-blue-100">
-              <span className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
-                <span>🔵 DEGIRO Cash</span>
-              </span>
-              <span className="text-base font-black text-gray-900 mt-1 block privacy-blur">
-                {formatCurrency(isViewingHistoricalDate && activeTimeMachinePoint?.degiroCash !== undefined ? activeTimeMachinePoint.degiroCash : (brokerCash?.degiroCashEur || brokerCash?.degiroCash || 0))}
-              </span>
-              <span className="text-[11px] text-gray-500">Vrije beleggingsruimte</span>
-            </div>
-
-            {/* eToro Cash */}
-            <div className="p-3.5 bg-emerald-50/60 rounded-xl border border-emerald-100">
-              <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                <span>🟢 eToro Cash</span>
-              </span>
-              <span className="text-base font-black text-gray-900 mt-1 block privacy-blur">
-                {formatCurrency(isViewingHistoricalDate && activeTimeMachinePoint?.etoroCash !== undefined ? activeTimeMachinePoint.etoroCash : (brokerCash?.etoroCashEur || brokerCash?.etoroCash || 0))}
-              </span>
-              <span className="text-[11px] text-gray-500">Beschikbaar op account</span>
-            </div>
-
-            {/* Overige rekeningen uit availableBalanceData */}
-            {availableBalanceData?.balances && Object.entries(availableBalanceData.balances)
-              .filter(([k]) => !k.toLowerCase().includes('etoro') && !k.toLowerCase().includes('degiro'))
-              .map(([name, amount]) => (
-                <div key={name} className="p-3.5 bg-gray-50 rounded-xl border border-gray-200">
-                  <span className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                    <i className="ph-fill ph-bank text-indigo-600"></i>
-                    <span>{name}</span>
-                  </span>
-                  <span className="text-base font-black text-gray-900 mt-1 block privacy-blur">
-                    {formatCurrency(amount)}
-                  </span>
-                  <span className="text-[11px] text-gray-500">Bank- / spaarrekening</span>
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
-
       {/* 📋 HOLDINGS TABEL MET PERMANENT ZICHTBARE VERMOGENSSAMENVATTING (BELEGD, CASH, TOTAAL) */}
       <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
         {/* Header van Holdings Sectie */}
@@ -1483,7 +1351,7 @@ const OverviewTab = ({
               <option value="ticker">Ticker A-Z</option>
             </select>
 
-            {/* Zoekbalk */}
+            {/* Zoekbalk met 1-klik wis-knop */}
             <div className="relative">
               <i className="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
               <input
@@ -1491,37 +1359,103 @@ const OverviewTab = ({
                 placeholder="Zoek holding..."
                 value={holdingsSearch || ''}
                 onChange={(e) => setHoldingsSearch && setHoldingsSearch(e.target.value)}
-                className="pl-8 pr-3 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all w-36 sm:w-44"
+                className="pl-8 pr-7 py-1.5 bg-[#F7F8FA] border border-slate-200 rounded-xl text-xs font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all w-40 sm:w-48"
               />
+              {holdingsSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (setHoldingsSearch) setHoldingsSearch('');
+                    setSelectedGroups([]);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs font-bold"
+                  title="Zoekfilter wissen"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {/* Aanpasbare Kolommen Popover (Desktop, zoals Portfolio Dividend Tracker) */}
+            <div className="hidden md:block relative">
+              {showColumnsMenu && (
+                <div className="fixed inset-0 z-30" onClick={() => setShowColumnsMenu(false)} />
+              )}
+              <button
+                type="button"
+                onClick={() => setShowColumnsMenu((p) => !p)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                  showColumnsMenu
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title="Kies zelf welke kolommen zichtbaar zijn in de tabel"
+              >
+                <i className="ph-bold ph-columns text-sm text-emerald-600"></i>
+                <span>Kolommen</span>
+              </button>
+
+              {showColumnsMenu && (
+                <div className="absolute right-0 mt-2 w-56 bg-white rounded-2xl shadow-xl border border-slate-200 p-3 z-40 space-y-2">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                      Zichtbare kolommen
+                    </span>
+                    <button
+                      type="button"
+                      onClick={resetColumnsToDefault}
+                      className="text-[10px] font-bold text-emerald-700 hover:underline"
+                    >
+                      Standaard
+                    </button>
+                  </div>
+                  <div className="space-y-1 max-h-64 overflow-y-auto">
+                    {HOLDINGS_COLUMN_OPTIONS.map((col) => (
+                      <label
+                        key={col.key}
+                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer text-xs font-semibold text-slate-700"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(visibleCols[col.key])}
+                          onChange={() => toggleColumnVisibility(col.key)}
+                          className="w-3.5 h-3.5 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300"
+                        />
+                        <span>{col.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Desktop Tabel (Duidelijke actieve sorteer-indicatoren op elke kolom!) */}
+        {/* Desktop Tabel (Duidelijke actieve sorteer-indicatoren + aanpasbare kolommen!) */}
         <div className="hidden md:block overflow-x-auto">
           {loading ? (
-            <div className="p-8 text-center text-xs font-bold text-gray-400 animate-pulse">
+            <div className="p-8 text-center text-xs font-bold text-slate-400 animate-pulse">
               Holdings bijwerken...
             </div>
           ) : (
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-gray-100 bg-gray-50/50">
-                  {renderSortHeader('ticker', 'Ticker', 'left')}
-                  {renderSortHeader('asset_type', 'Type', 'left')}
-                  {renderSortHeader('primary_broker', 'Broker', 'left')}
-                  {renderSortHeader('quantity', 'Aantal', 'right')}
-                  {renderSortHeader('total_invested', 'Inleg / GAK', 'right')}
-                  {renderSortHeader('value', 'Waarde / Koers', 'right')}
-                  {renderSortHeader('cumulative_dividends', 'Div. Ontvangen', 'right')}
-                  {renderSortHeader('dividend_yield', 'Div. Yield', 'right')}
-                  {renderSortHeader('dividend_growth', 'Div. Groei', 'right')}
-                  {renderSortHeader('gainLoss', 'P/L Rendement', 'right')}
-                  {renderSortHeader('irr', 'IRR', 'right')}
-                  {renderSortHeader('weight', 'Weging', 'right')}
+                <tr className="border-b border-slate-200/80 bg-[#F7F8FA]">
+                  {renderSortHeader('ticker', 'Holding', 'left')}
+                  {visibleCols.asset_type && renderSortHeader('asset_type', 'Type', 'left')}
+                  {visibleCols.primary_broker && renderSortHeader('primary_broker', 'Broker', 'left')}
+                  {visibleCols.quantity && renderSortHeader('quantity', 'Aantal', 'right')}
+                  {visibleCols.total_invested && renderSortHeader('total_invested', 'Inleg / GAK', 'right')}
+                  {visibleCols.value && renderSortHeader('value', 'Waarde / Koers', 'right')}
+                  {visibleCols.cumulative_dividends && renderSortHeader('cumulative_dividends', 'Div. Ontvangen', 'right')}
+                  {visibleCols.dividend_yield && renderSortHeader('dividend_yield', 'Div. Yield', 'right')}
+                  {visibleCols.dividend_growth && renderSortHeader('dividend_growth', 'Div. Groei', 'right')}
+                  {visibleCols.gainLoss && renderSortHeader('gainLoss', 'P/L Rendement', 'right')}
+                  {visibleCols.irr && renderSortHeader('irr', 'IRR', 'right')}
+                  {visibleCols.weight && renderSortHeader('weight', 'Weging', 'right')}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-100">
+              <tbody className="divide-y divide-slate-100">
                 {effectiveDisplayedHoldings.map((holding) => {
                   const brokersList = Array.isArray(holding.brokers) && holding.brokers.length > 0
                     ? holding.brokers
@@ -1542,22 +1476,21 @@ const OverviewTab = ({
                       onClick={() => setSelectedHoldingForModal(holding)}
                       className="hover:bg-emerald-50/40 transition-colors cursor-pointer"
                     >
-                      {/* Ticker & Naam */}
-                      <td className="px-4 py-3">
+                      {/* Ticker & Echt Bedrijfs-/ETF-Logo */}
+                      <td className="px-4 py-3.5">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-800 font-black text-xs uppercase flex items-center justify-center border border-gray-200 shrink-0">
-                            {holding.ticker ? holding.ticker.substring(0, 2) : '•'}
-                          </div>
+                          <StockLogo ticker={holding.ticker} isin={holding.isin} name={holding.name} size="md" />
                           <div>
-                            <span className="font-bold text-sm text-gray-900 block">{holding.ticker}</span>
-                            <span className="text-xs text-gray-400 block truncate max-w-[160px]">{holding.name || holding.ticker}</span>
+                            <span className="font-extrabold text-sm text-slate-900 block">{holding.ticker}</span>
+                            <span className="text-xs text-slate-400 block truncate max-w-[170px]">{holding.name || holding.ticker}</span>
                           </div>
                         </div>
                       </td>
 
                       {/* Type Badge */}
-                      <td className="px-4 py-3">
-                        <span className={`px-2 py-0.5 rounded-md text-[11px] font-black border ${
+                      {visibleCols.asset_type && (
+                      <td className="px-4 py-3.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
                           String(holding.asset_type).toUpperCase().includes('ETF')
                             ? 'bg-amber-50 text-amber-800 border-amber-200'
                             : 'bg-teal-50 text-teal-800 border-teal-200'
@@ -1565,9 +1498,11 @@ const OverviewTab = ({
                           {String(holding.asset_type).toUpperCase().includes('ETF') ? 'ETF' : 'Aandeel'}
                         </span>
                       </td>
+                      )}
 
                       {/* Broker Badge */}
-                      <td className="px-4 py-3">
+                      {visibleCols.primary_broker && (
+                      <td className="px-4 py-3.5">
                         <div className="flex flex-wrap gap-1">
                           {brokersList.map(b => {
                             const bLower = String(b.broker_name || '').toLowerCase();
@@ -1576,47 +1511,61 @@ const OverviewTab = ({
                             return (
                               <span
                                 key={b.broker_name}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold border ${
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
                                   isEtoro
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                     : isDegiro
-                                      ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                      : 'bg-gray-100 text-gray-700 border-gray-200'
+                                      ? 'bg-slate-100 text-slate-800 border-slate-200'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200'
                                 }`}
                               >
-                                <span>{isEtoro ? '🟢' : isDegiro ? '🔵' : '🏦'} {b.broker_name}</span>
+                                <span>{b.broker_name}</span>
                               </span>
                             );
                           })}
                         </div>
                       </td>
+                      )}
 
-                      <td className="px-4 py-3 text-right text-sm font-semibold text-slate-800 tabular-nums privacy-blur">
+                      {visibleCols.quantity && (
+                      <td className="px-4 py-3.5 text-right text-sm font-semibold text-slate-800 tabular-nums privacy-blur">
                         {parseFloat(Number(holding.quantity || 0).toFixed(4))}
                       </td>
+                      )}
 
-                      <td className="px-4 py-3 text-right tabular-nums">
+                      {visibleCols.total_invested && (
+                      <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.total_invested)}</span>
                         <span className="text-xs font-medium text-slate-400 block privacy-blur">{formatCurrency(holding.average_price)}</span>
                       </td>
+                      )}
 
-                      <td className="px-4 py-3 text-right tabular-nums">
+                      {visibleCols.value && (
+                      <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.value)}</span>
                         <span className="text-xs font-medium text-slate-400 block privacy-blur">{formatCurrency(holding.price)}</span>
                       </td>
+                      )}
 
+                      {visibleCols.cumulative_dividends && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-bold text-slate-900 block privacy-blur">{formatCurrency(holding.cumulative_dividends || 0)}</span>
                       </td>
+                      )}
 
+                      {visibleCols.dividend_yield && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-bold text-slate-800 block">{divYield ? `${divYield.toFixed(2)}%` : '0.00%'}</span>
                       </td>
+                      )}
 
+                      {visibleCols.dividend_growth && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-semibold text-slate-500 block">{divGrowth ? `${divGrowth.toFixed(2)}%` : '0%'}</span>
                       </td>
+                      )}
 
+                      {visibleCols.gainLoss && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <div className="flex flex-col items-end">
                           <span className={`text-sm font-extrabold block privacy-blur ${holding.gainLoss >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
@@ -1627,21 +1576,95 @@ const OverviewTab = ({
                           </span>
                         </div>
                       </td>
+                      )}
 
+                      {visibleCols.irr && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className={`text-sm font-bold block ${irr >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                           {irr ? `${(irr >= 0 ? '▲ ' : '▼ ') + Math.abs(irr).toFixed(2)}%` : '0.00%'}
                         </span>
                       </td>
+                      )}
 
+                      {visibleCols.weight && (
                       <td className="px-4 py-3.5 text-right tabular-nums">
                         <span className="text-sm font-bold text-slate-900 block">{weight.toFixed(2)}%</span>
                       </td>
+                      )}
                     </tr>
                   );
                 })}
 
-                {effectiveDisplayedHoldings.length === 0 && (
+                {/* Cash rijen direct in de Holdings-tabel (geen aparte paarse kaart meer) */}
+                {effectiveCash > 0 && (selectedGroups.length === 0 || isCashSelected) && (() => {
+                  const degiroCashVal = Number(isViewingHistoricalDate && activeTimeMachinePoint?.degiroCash !== undefined ? activeTimeMachinePoint.degiroCash : (brokerCash?.degiroCashEur || brokerCash?.degiroCash || 0));
+                  const etoroCashVal = Number(isViewingHistoricalDate && activeTimeMachinePoint?.etoroCash !== undefined ? activeTimeMachinePoint.etoroCash : (brokerCash?.etoroCashEur || brokerCash?.etoroCash || 0));
+                  const cashItems = [];
+                  if (degiroCashVal > 0.01) cashItems.push({ id: 'cash-degiro', label: 'DEGIRO Cash', sub: 'Vrije beleggingsruimte', broker: 'DEGIRO', amount: degiroCashVal });
+                  if (etoroCashVal > 0.01) cashItems.push({ id: 'cash-etoro', label: 'eToro Cash', sub: 'Beschikbaar op account', broker: 'eToro', amount: etoroCashVal });
+                  if (availableBalanceData?.balances) {
+                    Object.entries(availableBalanceData.balances)
+                      .filter(([k, v]) => Number(v) > 0.01 && !k.toLowerCase().includes('etoro') && !k.toLowerCase().includes('degiro'))
+                      .forEach(([name, amount]) => {
+                        cashItems.push({ id: `cash-${name}`, label: name, sub: 'Cash rekening', broker: 'Cash', amount: Number(amount) });
+                      });
+                  }
+                  if (cashItems.length === 0) {
+                    cashItems.push({ id: 'cash-total', label: 'Vrije Cash', sub: 'Beschikbaar saldo', broker: 'Broker', amount: effectiveCash });
+                  }
+                  const grandTotal = totalHoldingsValue + effectiveCash;
+                  return cashItems.map((c) => {
+                    const weight = grandTotal > 0 ? (c.amount / grandTotal) * 100 : 0;
+                    return (
+                      <tr key={c.id} className="bg-slate-50/60 hover:bg-emerald-50/30 transition-colors">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+                              <i className="ph-fill ph-wallet text-base"></i>
+                            </div>
+                            <div>
+                              <span className="font-extrabold text-sm text-slate-900 block">{c.label}</span>
+                              <span className="text-xs text-slate-400 block">{c.sub}</span>
+                            </div>
+                          </div>
+                        </td>
+                        {visibleCols.asset_type && (
+                          <td className="px-4 py-3">
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-slate-100 text-slate-700 border-slate-200">
+                              Cash
+                            </span>
+                          </td>
+                        )}
+                        {visibleCols.primary_broker && (
+                          <td className="px-4 py-3">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border bg-white text-slate-700 border-slate-200">
+                              {c.broker}
+                            </span>
+                          </td>
+                        )}
+                        {visibleCols.quantity && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.total_invested && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.value && (
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            <span className="text-sm font-extrabold text-slate-900 block privacy-blur">{formatCurrency(c.amount)}</span>
+                          </td>
+                        )}
+                        {visibleCols.cumulative_dividends && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.dividend_yield && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.dividend_growth && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.gainLoss && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.irr && <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">—</td>}
+                        {visibleCols.weight && (
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            <span className="text-sm font-bold text-slate-700 block">{weight.toFixed(2)}%</span>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  });
+                })()}
+
+                {effectiveDisplayedHoldings.length === 0 && !(effectiveCash > 0 && isCashSelected) && (
                   <tr>
                     <td colSpan="12" className="px-6 py-8 text-center text-sm text-gray-500">
                       Geen posities gevonden voor de geselecteerde filter.
@@ -1677,9 +1700,7 @@ const OverviewTab = ({
                   className="p-3.5 hover:bg-gray-50 active:bg-gray-100 transition-colors flex items-center justify-between cursor-pointer gap-2"
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-800 font-black text-xs uppercase flex items-center justify-center border border-gray-200 shrink-0">
-                      {h.ticker ? h.ticker.substring(0, 2) : '•'}
-                    </div>
+                    <StockLogo ticker={h.ticker} isin={h.isin} name={h.name} size="md" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="font-black text-sm text-gray-900 tracking-tight truncate block">
@@ -1729,32 +1750,50 @@ const OverviewTab = ({
               );
             })
           ) : (
-            <div className="p-8 text-center text-xs font-bold text-gray-400">
-              Geen posities gevonden voor de huidige filter.
+            !(effectiveCash > 0 && isCashSelected) && (
+              <div className="p-8 text-center text-xs font-bold text-gray-400">
+                Geen posities gevonden voor de huidige filter.
+              </div>
+            )
+          )}
+
+          {/* Mobiele Cash-rij(en) direct in de lijst */}
+          {!loading && effectiveCash > 0 && (selectedGroups.length === 0 || isCashSelected) && (
+            <div className="p-3.5 bg-slate-50/70 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+                  <i className="ph-fill ph-wallet text-base"></i>
+                </div>
+                <div className="min-w-0">
+                  <span className="font-extrabold text-sm text-slate-900 block">Vrije Cash</span>
+                  <span className="text-[11px] text-slate-500 block">Beschikbaar op broker(s)</span>
+                </div>
+              </div>
+              <span className="font-extrabold text-sm text-slate-900 tabular-nums privacy-blur">
+                {formatCurrency(effectiveCash)}
+              </span>
             </div>
           )}
         </div>
       </div>
 
-      {/* 📱 DETAIL BOTTOM SHEET MODAL (eToro / DEGIRO 3-Puntjes Scherm) */}
+      {/* 📱 HOLDING DETAIL MODAL (Gecentreerd, ruim boven mobiele bottom-nav!) */}
       {selectedHoldingForModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-4">
           <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
             onClick={() => setSelectedHoldingForModal(null)}
           />
-          <div className="relative bg-white rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[85vh] overflow-y-auto shadow-2xl p-5 space-y-4 z-10 animate-slide-up">
+          <div className="relative bg-white rounded-3xl w-full max-w-lg max-h-[82vh] overflow-y-auto shadow-2xl border border-slate-200 p-5 space-y-4 z-10">
             {/* Header */}
-            <div className="flex items-start justify-between border-b border-gray-100 pb-3">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-700 font-black text-sm flex items-center justify-center border border-indigo-100">
-                  {selectedHoldingForModal.ticker?.substring(0, 2) || '•'}
-                </div>
+                <StockLogo ticker={selectedHoldingForModal.ticker} isin={selectedHoldingForModal.isin} name={selectedHoldingForModal.name} size="lg" />
                 <div>
-                  <h3 className="text-base font-black text-gray-900 leading-tight">
+                  <h3 className="text-base font-extrabold text-slate-900 leading-tight">
                     {selectedHoldingForModal.name || selectedHoldingForModal.ticker}
                   </h3>
-                  <span className="text-xs font-bold text-gray-400 uppercase">
+                  <span className="text-xs font-bold text-slate-400 uppercase">
                     {selectedHoldingForModal.ticker} • {selectedHoldingForModal.asset_type || 'Aandeel'}
                   </span>
                 </div>
@@ -1762,51 +1801,51 @@ const OverviewTab = ({
               <button
                 type="button"
                 onClick={() => setSelectedHoldingForModal(null)}
-                className="w-8 h-8 rounded-full bg-gray-100 text-gray-500 hover:text-gray-900 flex items-center justify-center font-bold text-sm"
+                className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center font-bold text-sm"
               >
                 ✕
               </button>
             </div>
 
             {/* Cijfers Grid */}
-            <div className="grid grid-cols-2 gap-2.5 text-left">
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Huidige Waarde</span>
-                <span className="text-base font-black text-gray-900 privacy-blur block">
+            <div className="grid grid-cols-2 gap-2.5 text-left tabular-nums">
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Huidige Waarde</span>
+                <span className="text-base font-extrabold text-slate-900 privacy-blur block">
                   {formatCurrency(selectedHoldingForModal.value || 0)}
                 </span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Totale Inleg (Cost Basis)</span>
-                <span className="text-base font-black text-gray-700 privacy-blur block">
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Totale Inleg</span>
+                <span className="text-base font-extrabold text-slate-700 privacy-blur block">
                   {formatCurrency(selectedHoldingForModal.total_invested || 0)}
                 </span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Totale Winst / Verlies</span>
-                <span className={`text-base font-black privacy-blur block ${(selectedHoldingForModal.gainLoss || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Winst / Verlies</span>
+                <span className={`text-base font-extrabold privacy-blur block ${(selectedHoldingForModal.gainLoss || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                   {(selectedHoldingForModal.gainLoss || 0) >= 0 ? '+' : ''}
                   {formatCurrency(selectedHoldingForModal.gainLoss || 0)}
                   {' '}
                   <span className="text-xs">({(selectedHoldingForModal.gainLossPercent ?? 0).toFixed(1)}%)</span>
                 </span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Aantal &amp; Gem. Aankoopprijs</span>
-                <span className="text-sm font-bold text-gray-800 block">
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Aantal &amp; Gem. Koers</span>
+                <span className="text-sm font-bold text-slate-800 block">
                   {selectedHoldingForModal.quantity} st. @ {selectedHoldingForModal.currency === 'EUR' ? '€' : '$'}
                   {(selectedHoldingForModal.average_price || 0).toFixed(2)}
                 </span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Ontvangen Dividend</span>
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Ontvangen Dividend</span>
                 <span className="text-sm font-bold text-emerald-600 block">
                   +{formatCurrency(selectedHoldingForModal.cumulative_dividends || 0)}
                 </span>
               </div>
-              <div className="bg-slate-50 p-3 rounded-xl border border-gray-100">
-                <span className="text-[10px] font-bold text-gray-400 block uppercase">Portefeuillegewicht</span>
-                <span className="text-sm font-bold text-indigo-700 block">
+              <div className="bg-[#F7F8FA] p-3 rounded-xl border border-slate-200/70">
+                <span className="text-[10px] font-bold text-slate-400 block uppercase">Portefeuillegewicht</span>
+                <span className="text-sm font-bold text-emerald-700 block">
                   {totalHoldingsValue > 0 ? ((selectedHoldingForModal.value / totalHoldingsValue) * 100).toFixed(1) : 0}% van portfolio
                 </span>
               </div>
@@ -1874,22 +1913,24 @@ const OverviewTab = ({
               </div>
             )}
 
-            {/* Actieknoppen */}
+            {/* Actieknoppen (Analyse-knop enkel zichtbaar als gebruiker toegang heeft tot Analyse!) */}
             <div className="pt-2 flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigate(`/analysis?ticker=${selectedHoldingForModal.ticker}`);
-                }}
-                className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-2"
-              >
-                <i className="ph-fill ph-chart-line-up text-base"></i>
-                Bekijk Uitgebreide Analyse
-              </button>
+              {canViewAnalysis && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigate(`/analysis?ticker=${selectedHoldingForModal.ticker}`);
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all"
+                >
+                  <i className="ph-fill ph-chart-line-up text-base"></i>
+                  Bekijk Uitgebreide Analyse
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedHoldingForModal(null)}
-                className="py-3 px-4 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+                className={`${canViewAnalysis ? '' : 'w-full'} py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-all`}
               >
                 Sluiten
               </button>

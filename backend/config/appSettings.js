@@ -3,6 +3,10 @@ const { sql } = require('./database');
 
 const PUBLIC_ACCESS_DISABLED_MESSAGE =
   'Registreren en aanmelden staat momenteel uit. De app is tijdelijk enkel toegankelijk voor beheerders.';
+const PUBLIC_LOGIN_DISABLED_MESSAGE =
+  'Aanmelden voor reguliere gebruikers staat momenteel uit. De app is tijdelijk enkel toegankelijk voor beheerders.';
+const PUBLIC_REGISTER_DISABLED_MESSAGE =
+  'Nieuwe registraties staan momenteel uit. Heb je al een account? Log dan in via het tabblad Inloggen.';
 
 const DEFAULT_APP_CATALOG = {
   // 1. Hoofdtabbladen
@@ -24,6 +28,8 @@ const DEFAULT_APP_CATALOG = {
   canUseEtfStrategy: false,
   // 3. Functies
   canUseBrokerApiSync: true,
+  canUsePortfolioTimeline: true,
+  canExportTaxReports: true,
   canViewDataStatus: false,
   canReceiveStrategyAlerts: false,
   canViewScreener: false,
@@ -32,7 +38,8 @@ const DEFAULT_APP_CATALOG = {
 };
 
 let settingsTableInitialized = false;
-let cachedAllowPublicAccess = null;
+let cachedAllowPublicLogin = null;
+let cachedAllowPublicRegister = null;
 let cachedAppCatalog = null;
 let cacheExpiresAt = 0;
 const CACHE_TTL_MS = 5000;
@@ -56,6 +63,20 @@ const ensureAppSettingsTable = async () => {
         VALUES ('allow_public_access', 'false', GETDATE());
       END;
 
+      IF NOT EXISTS (SELECT 1 FROM PF_AppSettings WHERE setting_key = 'allow_public_login')
+      BEGIN
+        INSERT INTO PF_AppSettings (setting_key, setting_value, updated_at)
+        SELECT 'allow_public_login', setting_value, GETDATE()
+        FROM PF_AppSettings WHERE setting_key = 'allow_public_access';
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM PF_AppSettings WHERE setting_key = 'allow_public_register')
+      BEGIN
+        INSERT INTO PF_AppSettings (setting_key, setting_value, updated_at)
+        SELECT 'allow_public_register', setting_value, GETDATE()
+        FROM PF_AppSettings WHERE setting_key = 'allow_public_access';
+      END;
+
       IF NOT EXISTS (SELECT 1 FROM PF_AppSettings WHERE setting_key = 'app_catalog')
       BEGIN
         INSERT INTO PF_AppSettings (setting_key, setting_value, updated_at)
@@ -68,36 +89,21 @@ const ensureAppSettingsTable = async () => {
   }
 };
 
-const isPublicAccessEnabled = async ({ forceRefresh = false } = {}) => {
-  const now = Date.now();
-  if (!forceRefresh && cachedAllowPublicAccess !== null && now < cacheExpiresAt) {
-    return cachedAllowPublicAccess;
-  }
-
-  try {
-    await ensureAppSettingsTable();
-    const res = await new sql.Request()
-      .input('key', sql.NVarChar, 'allow_public_access')
-      .query('SELECT setting_value FROM PF_AppSettings WHERE setting_key = @key');
-
-    const raw = res.recordset?.[0]?.setting_value;
-    const enabled = String(raw || 'false').toLowerCase() === 'true';
-    cachedAllowPublicAccess = enabled;
-    cacheExpiresAt = now + CACHE_TTL_MS;
-    return enabled;
-  } catch (err) {
-    console.error('Fout bij lezen allow_public_access (fail-closed naar false):', err.message);
-    return false;
-  }
+const readBoolSetting = async (key) => {
+  await ensureAppSettingsTable();
+  const res = await new sql.Request()
+    .input('key', sql.NVarChar, key)
+    .query('SELECT setting_value FROM PF_AppSettings WHERE setting_key = @key');
+  const raw = res.recordset?.[0]?.setting_value;
+  return String(raw || 'false').toLowerCase() === 'true';
 };
 
-const setPublicAccessEnabled = async (enabled) => {
+const writeBoolSetting = async (key, enabled) => {
   const boolVal = Boolean(enabled);
   const strVal = boolVal ? 'true' : 'false';
   await ensureAppSettingsTable();
-
   await new sql.Request()
-    .input('key', sql.NVarChar, 'allow_public_access')
+    .input('key', sql.NVarChar, key)
     .input('val', sql.NVarChar(sql.MAX), strVal)
     .query(`
       IF EXISTS (SELECT 1 FROM PF_AppSettings WHERE setting_key = @key)
@@ -105,10 +111,62 @@ const setPublicAccessEnabled = async (enabled) => {
       ELSE
         INSERT INTO PF_AppSettings (setting_key, setting_value, updated_at) VALUES (@key, @val, GETDATE())
     `);
+  return boolVal;
+};
 
-  cachedAllowPublicAccess = boolVal;
+const isPublicLoginEnabled = async ({ forceRefresh = false } = {}) => {
+  const now = Date.now();
+  if (!forceRefresh && cachedAllowPublicLogin !== null && now < cacheExpiresAt) {
+    return cachedAllowPublicLogin;
+  }
+  try {
+    const enabled = await readBoolSetting('allow_public_login');
+    cachedAllowPublicLogin = enabled;
+    cacheExpiresAt = now + CACHE_TTL_MS;
+    return enabled;
+  } catch (err) {
+    console.error('Fout bij lezen allow_public_login (fail-closed naar false):', err.message);
+    return false;
+  }
+};
+
+const setPublicLoginEnabled = async (enabled) => {
+  const boolVal = await writeBoolSetting('allow_public_login', enabled);
+  cachedAllowPublicLogin = boolVal;
   cacheExpiresAt = Date.now() + CACHE_TTL_MS;
   return boolVal;
+};
+
+const isPublicRegisterEnabled = async ({ forceRefresh = false } = {}) => {
+  const now = Date.now();
+  if (!forceRefresh && cachedAllowPublicRegister !== null && now < cacheExpiresAt) {
+    return cachedAllowPublicRegister;
+  }
+  try {
+    const enabled = await readBoolSetting('allow_public_register');
+    cachedAllowPublicRegister = enabled;
+    cacheExpiresAt = now + CACHE_TTL_MS;
+    return enabled;
+  } catch (err) {
+    console.error('Fout bij lezen allow_public_register (fail-closed naar false):', err.message);
+    return false;
+  }
+};
+
+const setPublicRegisterEnabled = async (enabled) => {
+  const boolVal = await writeBoolSetting('allow_public_register', enabled);
+  cachedAllowPublicRegister = boolVal;
+  cacheExpiresAt = Date.now() + CACHE_TTL_MS;
+  return boolVal;
+};
+
+// Backwards-compatible aliases
+const isPublicAccessEnabled = async (opts = {}) => isPublicLoginEnabled(opts);
+const setPublicAccessEnabled = async (enabled) => {
+  await writeBoolSetting('allow_public_access', enabled);
+  await setPublicLoginEnabled(enabled);
+  await setPublicRegisterEnabled(enabled);
+  return Boolean(enabled);
 };
 
 const getAppCatalog = async ({ forceRefresh = false } = {}) => {
@@ -163,19 +221,31 @@ const setAppCatalog = async (incomingCatalog) => {
 };
 
 const getAppSettings = async () => {
-  const [allowPublicAccess, appCatalog] = await Promise.all([
-    isPublicAccessEnabled({ forceRefresh: true }),
+  const [allowPublicLogin, allowPublicRegister, appCatalog] = await Promise.all([
+    isPublicLoginEnabled({ forceRefresh: true }),
+    isPublicRegisterEnabled({ forceRefresh: true }),
     getAppCatalog({ forceRefresh: true }),
   ]);
-  return { allowPublicAccess, appCatalog };
+  return {
+    allowPublicAccess: allowPublicLogin && allowPublicRegister,
+    allowPublicLogin,
+    allowPublicRegister,
+    appCatalog,
+  };
 };
 
 module.exports = {
   PUBLIC_ACCESS_DISABLED_MESSAGE,
+  PUBLIC_LOGIN_DISABLED_MESSAGE,
+  PUBLIC_REGISTER_DISABLED_MESSAGE,
   DEFAULT_APP_CATALOG,
   ensureAppSettingsTable,
   isPublicAccessEnabled,
   setPublicAccessEnabled,
+  isPublicLoginEnabled,
+  setPublicLoginEnabled,
+  isPublicRegisterEnabled,
+  setPublicRegisterEnabled,
   getAppCatalog,
   setAppCatalog,
   getAppSettings,

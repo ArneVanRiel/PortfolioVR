@@ -58,11 +58,46 @@ const PortfolioSettings = () => {
       return {};
     }
   });
+  const [brokerAutoDivRvOverrides, setBrokerAutoDivRvOverrides] = useState(() => {
+    try {
+      const raw = localStorage.getItem(`broker_auto_div_rv_overrides_${userId}`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const getBrokerAutoTob = (brokerName) => {
     const key = String(brokerName || '').trim().toLowerCase();
     if (brokerAutoTobOverrides[key] !== undefined) return Boolean(brokerAutoTobOverrides[key]);
     return !isDefaultManualTobBroker(brokerName);
+  };
+
+  // Houdt de broker automatisch 30% Belgische roerende voorheffing (RV) in op dividenden?
+  // Standaard: Belgische brokers = ja (true), buitenlandse brokers = nee (false -> zelf aangeven in Code 1444 boven €833)
+  const getBrokerAutoDivRv = (brokerName) => {
+    const key = String(brokerName || '').trim().toLowerCase();
+    if (brokerAutoDivRvOverrides[key] !== undefined) return Boolean(brokerAutoDivRvOverrides[key]);
+    return !isForeignBroker(brokerName);
+  };
+
+  const toggleBrokerAutoDivRv = (brokerName) => {
+    const key = String(brokerName || '').trim().toLowerCase();
+    if (!key) return;
+    setBrokerAutoDivRvOverrides((prev) => {
+      const currentAuto = prev[key] !== undefined ? Boolean(prev[key]) : !isForeignBroker(brokerName);
+      const next = { ...prev, [key]: !currentAuto };
+      try {
+        localStorage.setItem(`broker_auto_div_rv_overrides_${userId}`, JSON.stringify(next));
+        window.dispatchEvent(new Event('brokerAutoDivRvUpdated'));
+      } catch {}
+      toast.success(
+        !currentAuto
+          ? `${brokerName}: houdt automatisch 30% Belgische RV in (uitgesloten van Code 1444, wel terugvraagbaar via Code 1437).`
+          : `${brokerName}: houdt geen Belgische RV in (meegenomen in Code 1444 boven €833 vrijstelling).`
+      );
+      return next;
+    });
   };
 
   const toggleBrokerAutoTob = (brokerName) => {
@@ -304,44 +339,67 @@ const PortfolioSettings = () => {
           )}
         </div>
 
-        {/* Deel B: TOB-inhouding per broker */}
+        {/* Deel B: TOB & Dividend RV (30%) inhouding per broker */}
         <div className="space-y-2.5 pt-2 border-t border-slate-100">
           <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-            Beurstaks (TOB) per Broker: Automatisch ingehouden vs. Zelf aangeven
+            TOB &amp; Dividendbelasting (30% RV) per Broker
           </div>
           {userBrokers.length === 0 ? (
             <p className="text-xs text-slate-500 bg-[#F7F8FA] p-3.5 rounded-xl border border-slate-200/80">
-              Zodra je transacties in je grootboek staan, kun je hier per broker kiezen of deze de TOB zelf inhoudt (bv. Bolero, DEGIRO standaard) of dat je deze zelf aangeeft via DivTax (bv. eToro, Trading 212, IBKR).
+              Zodra je transacties in je grootboek staan, kun je hier per broker instellen of de broker TOB en 30% Belgische roerende voorheffing (dividenden) zelf inhoudt, of dat je dit zelf aangeeft.
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {userBrokers.map((b) => {
-                const isAuto = getBrokerAutoTob(b.name);
+                const isAutoTob = getBrokerAutoTob(b.name);
+                const isAutoDivRv = getBrokerAutoDivRv(b.name);
                 return (
                   <div
                     key={b.name}
-                    className={`p-3.5 rounded-2xl border flex flex-col justify-between gap-2.5 ${
-                      isAuto ? 'bg-[#F7F8FA] border-slate-200' : 'bg-amber-50/40 border-amber-200'
-                    }`}
+                    className="p-4 rounded-2xl border border-slate-200 bg-[#F7F8FA] flex flex-col justify-between gap-3"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-extrabold text-slate-900">{b.name}</div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">{b.txCount} transacties</div>
-                      </div>
-                      <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                        isAuto ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
-                      }`}>
-                        {isAuto ? '✓ Broker houdt in' : '⚠ Zelf aangeven'}
-                      </span>
+                    <div>
+                      <div className="text-sm font-extrabold text-slate-900">{b.name}</div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">{b.txCount} transacties</div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleBrokerAutoTob(b.name)}
-                      className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 transition-colors"
-                    >
-                      {isAuto ? 'Wijzig naar: Zelf aangeven' : 'Wijzig naar: Broker houdt in'}
-                    </button>
+
+                    {/* TOB schakelaar */}
+                    <div className="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-600">Beurstaks (TOB)</span>
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                          isAutoTob ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}>
+                          {isAutoTob ? '✓ Ingehouden' : '⚠ Zelf (DivTax)'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleBrokerAutoTob(b.name)}
+                        className="w-full py-1 px-2.5 rounded-lg bg-[#F7F8FA] hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors"
+                      >
+                        {isAutoTob ? 'Wijzig naar: Zelf aangeven' : 'Wijzig naar: Broker houdt in'}
+                      </button>
+                    </div>
+
+                    {/* Dividend 30% Belgische RV schakelaar */}
+                    <div className="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-600">Dividend RV (30%)</span>
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                          isAutoDivRv ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}>
+                          {isAutoDivRv ? '✓ Ingehouden' : '⚠ Zelf (Code 1444)'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleBrokerAutoDivRv(b.name)}
+                        className="w-full py-1 px-2.5 rounded-lg bg-[#F7F8FA] hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors"
+                      >
+                        {isAutoDivRv ? 'Wijzig naar: Zelf (Code 1444)' : 'Wijzig naar: Broker houdt RV in'}
+                      </button>
+                    </div>
                   </div>
                 );
               })}

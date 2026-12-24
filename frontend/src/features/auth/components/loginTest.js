@@ -13,12 +13,17 @@ const LoginPageTest = () => {
     const [password, setPassword] = useState(''); 
     const [confirmPassword, setConfirmPassword] = useState('');
     const [otp, setOtp] = useState('');
+    const [temp2faToken, setTemp2faToken] = useState('');
     const [rememberMe, setRememberMe] = useState(true);
     
-    const [allowPublicAccess, setAllowPublicAccess] = useState(false);
+    const [allowPublicLogin, setAllowPublicLogin] = useState(false);
+    const [allowPublicRegister, setAllowPublicRegister] = useState(false);
     const [publicAccessChecked, setPublicAccessChecked] = useState(false);
-    const [publicAccessMessage, setPublicAccessMessage] = useState(
-        'Registreren en aanmelden staat momenteel uit. De app is tijdelijk enkel toegankelijk voor beheerders.'
+    const [loginDisabledMessage, setLoginDisabledMessage] = useState(
+        'Aanmelden voor reguliere gebruikers staat momenteel uit. De app is tijdelijk enkel toegankelijk voor beheerders.'
+    );
+    const [registerDisabledMessage, setRegisterDisabledMessage] = useState(
+        'Nieuwe registraties staan momenteel uit. Heb je al een account? Log dan in via het tabblad Inloggen.'
     );
     const [loading, setLoading] = useState(false);
     const [alert, setAlert] = useState(null);
@@ -30,21 +35,27 @@ const LoginPageTest = () => {
 
     const navigate = useNavigate();
 
-    // Haal bij laden de publieke toegangsstatus (master-schakelaar) op
+    // Haal bij laden de publieke toegangsstatus (inloggen & registreren apart) op
     useEffect(() => {
         let active = true;
         axios.get(`${API_URL}/auth/public-status`)
             .then((res) => {
                 if (!active) return;
-                const enabled = Boolean(res.data?.allowPublicAccess);
-                setAllowPublicAccess(enabled);
-                if (res.data?.message) {
-                    setPublicAccessMessage(res.data.message);
-                }
+                const loginEnabled = typeof res.data?.allowPublicLogin === 'boolean'
+                    ? res.data.allowPublicLogin
+                    : Boolean(res.data?.allowPublicAccess);
+                const registerEnabled = typeof res.data?.allowPublicRegister === 'boolean'
+                    ? res.data.allowPublicRegister
+                    : Boolean(res.data?.allowPublicAccess);
+                setAllowPublicLogin(loginEnabled);
+                setAllowPublicRegister(registerEnabled);
+                if (res.data?.loginMessage) setLoginDisabledMessage(res.data.loginMessage);
+                if (res.data?.registerMessage) setRegisterDisabledMessage(res.data.registerMessage);
             })
             .catch(() => {
                 if (!active) return;
-                setAllowPublicAccess(false);
+                setAllowPublicLogin(false);
+                setAllowPublicRegister(false);
             })
             .finally(() => {
                 if (active) setPublicAccessChecked(true);
@@ -236,12 +247,21 @@ const LoginPageTest = () => {
             localStorage.setItem('preferredLoginMethod', 'password');
             setPreferredMethod('password');
 
+            if (response.data?.requires2FA && response.data?.temp2faToken) {
+                setTemp2faToken(response.data.temp2faToken);
+                setOtp('');
+                setAlert({ type: 'success', message: response.data.message || 'Vul je 6-cijferige Authenticator-code in.' });
+                setStep(2);
+                return;
+            }
+
             if (response.data?.token) {
                 const { token, userID, role, username: resolvedName, strategy_mode, permissions, default_currency, must_change_password } = response.data;
                 handleLoginSuccess(token, userID, role, resolvedName || username, strategy_mode, permissions, default_currency, must_change_password);
                 return;
             }
 
+            setTemp2faToken('');
             setAlert({ type: 'success', message: response.data.message });
             setStep(2);
         } catch (error) {
@@ -251,18 +271,20 @@ const LoginPageTest = () => {
         }
     };
 
-    // STAP 2: Verifieer OTP code en log in
+    // STAP 2: Verifieer 2FA Authenticator-code of e-mail OTP en log in
     const handleLoginStep2 = async (e) => {
         e.preventDefault();
         if (!otp) {
-            setAlert({ type: 'error', message: 'Vul de verificatiecode in.' });
+            setAlert({ type: 'error', message: 'Vul de 6-cijferige verificatiecode in.' });
             return;
         }
         setLoading(true);
         try {
-            const response = await axios.post(`${API_URL}/auth/login-step2`, { username, otp, rememberMe });
-            const { token, userID, role, strategy_mode, permissions, default_currency, must_change_password } = response.data;
-            handleLoginSuccess(token, userID, role, username, strategy_mode, permissions, default_currency, must_change_password);
+            const response = temp2faToken
+                ? await axios.post(`${API_URL}/auth/2fa/verify-login`, { temp2faToken, code: otp.trim() })
+                : await axios.post(`${API_URL}/auth/login-step2`, { username, otp, rememberMe });
+            const { token, userID, role, username: resolvedName, strategy_mode, permissions, default_currency, must_change_password } = response.data;
+            handleLoginSuccess(token, userID, role, resolvedName || username, strategy_mode, permissions, default_currency, must_change_password);
         } catch (error) {
             setAlert({ type: 'error', message: error.response?.data?.message || 'Onjuiste verificatiecode.' });
         } finally {
@@ -270,11 +292,11 @@ const LoginPageTest = () => {
         }
     };
 
-    // Publieke registratie (beschermd door master-schakelaar op backend)
+    // Publieke registratie (beschermd door aparte registratie-schakelaar op backend)
     const handlePublicRegister = async (e) => {
         e.preventDefault();
-        if (!allowPublicAccess) {
-            setAlert({ type: 'error', message: publicAccessMessage });
+        if (!allowPublicRegister) {
+            setAlert({ type: 'error', message: registerDisabledMessage });
             return;
         }
         if (!username.trim() || !email.trim() || !password) {
@@ -380,9 +402,9 @@ const LoginPageTest = () => {
                     </div>
                 )}
 
-                {publicAccessChecked && !allowPublicAccess && (
-                    <div className="mb-5 p-3 rounded-lg text-xs border bg-amber-50 text-amber-800 border-amber-200 font-medium leading-relaxed">
-                        🔒 {publicAccessMessage}
+                {publicAccessChecked && ((mode === 'login' && !allowPublicLogin) || (mode === 'register' && !allowPublicRegister)) && (
+                    <div className="mb-5 p-3 rounded-xl text-xs border bg-amber-50 text-amber-800 border-amber-200 font-medium leading-relaxed">
+                        🔒 {mode === 'register' ? registerDisabledMessage : loginDisabledMessage}
                     </div>
                 )}
 

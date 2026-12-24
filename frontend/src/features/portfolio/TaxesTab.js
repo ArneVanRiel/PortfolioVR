@@ -2,7 +2,13 @@ import React, { useMemo, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import http from '../../http-common';
 import { useIncognito } from '../../hooks/useIncognito';
-import { computeDivTaxBreakdown, downloadFilledTobPdf, downloadDivTaxAppendixPdf } from '../../utils/tobPdfGenerator';
+import {
+    computeDivTaxBreakdown,
+    downloadFilledTobPdf,
+    downloadDivTaxAppendixPdf,
+    downloadDividendTaxReportPdf,
+    downloadCapitalGainsReportPdf
+} from '../../utils/tobPdfGenerator';
 import { isForeignBroker, readCapDeclaredBrokers } from '../../components/ui/CapReminderModal';
 import toast from 'react-hot-toast';
 
@@ -44,7 +50,7 @@ const resolveEffectiveTobRate = ({ ticker, isin, assetType, dbRate }) => {
     return parsedDb !== null ? parsedDb : 0.0035;
 };
 
-const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
+const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate, canExportTaxReports = true }) => {
     const [updating, setUpdating] = useState(false);
     const [expandedMonths, setExpandedMonths] = useState({});
     const [expandedDivYears, setExpandedDivYears] = useState({});
@@ -69,6 +75,20 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
             return {};
         }
     });
+    const [brokerAutoDivRvOverrides, setBrokerAutoDivRvOverrides] = useState(() => {
+        try {
+            const raw = localStorage.getItem(`broker_auto_div_rv_overrides_${uidKey}`);
+            return raw ? JSON.parse(raw) : {};
+        } catch {
+            return {};
+        }
+    });
+
+    const getBrokerAutoDivRv = (brokerName) => {
+        const key = String(brokerName || '').trim().toLowerCase();
+        if (brokerAutoDivRvOverrides[key] !== undefined) return Boolean(brokerAutoDivRvOverrides[key]);
+        return !isForeignBroker(brokerName);
+    };
 
     // Persoonlijke TOB-tarief aanpassingen per ticker (werkt direct lokaal + stuurt peer-verificatie stem naar backend!)
     const [stockTobOverrides, setStockTobOverrides] = useState(() => {
@@ -129,11 +149,19 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                 setBrokerAutoTobOverrides(raw ? JSON.parse(raw) : {});
             } catch {}
         };
+        const onBrokerDivRvUpdate = () => {
+            try {
+                const raw = localStorage.getItem(`broker_auto_div_rv_overrides_${uidKey}`);
+                setBrokerAutoDivRvOverrides(raw ? JSON.parse(raw) : {});
+            } catch {}
+        };
         window.addEventListener('capDeclaredUpdated', onCapUpdate);
         window.addEventListener('brokerAutoTobUpdated', onBrokerTobUpdate);
+        window.addEventListener('brokerAutoDivRvUpdated', onBrokerDivRvUpdate);
         return () => {
             window.removeEventListener('capDeclaredUpdated', onCapUpdate);
             window.removeEventListener('brokerAutoTobUpdated', onBrokerTobUpdate);
+            window.removeEventListener('brokerAutoDivRvUpdated', onBrokerDivRvUpdate);
         };
     }, [uidKey]);
 
@@ -197,6 +225,10 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
     };
 
     const handleDownloadDivTaxAppendix = async () => {
+        if (!canExportTaxReports) {
+            toast.error('Fiscale PDF-rapporten zijn beschikbaar in een uitgebreider abonnement.');
+            return;
+        }
         if (!divTaxModalMonth) return;
         setDownloadingAppendix(true);
         try {
@@ -224,6 +256,10 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
     };
 
     const handleDownloadTobPdf = async () => {
+        if (!canExportTaxReports) {
+            toast.error('Fiscale PDF-rapporten zijn beschikbaar in een uitgebreider abonnement.');
+            return;
+        }
         if (!divTaxModalMonth) return;
         setDownloadingPdf(true);
         try {
@@ -395,18 +431,24 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
             
             const txType = String(t.transaction_type || '').trim().toUpperCase();
 
-            // Dividend Logica
+            // Dividend Logica (splitst tussen brokers die al 30% Belgische RV inhouden vs. buitenlandse brokers)
             if (txType === 'DIVIDEND') {
                 const taxesDisplay = displayCurrency === 'EUR' ? (isUsd ? tTaxes / exRate : tTaxes) : (isUsd ? tTaxes : tTaxes * exRate);
                 const netDividend = valueDisplay - taxesDisplay;
+                const isAutoDivRv = getBrokerAutoDivRv(rawBrokerLabel);
                 
                 const dateObj = new Date(t.purchase_time);
                 const year = dateObj.getFullYear();
                 
                 if (!yearlyDividends[year]) {
-                    yearlyDividends[year] = { total: 0, stocks: {} };
+                    yearlyDividends[year] = { total: 0, manualAmount: 0, withheldAmount: 0, stocks: {} };
                 }
                 yearlyDividends[year].total += netDividend;
+                if (isAutoDivRv) {
+                    yearlyDividends[year].withheldAmount += netDividend;
+                } else {
+                    yearlyDividends[year].manualAmount += netDividend;
+                }
                 
                 const ticker = t.ticker_symbol || `ID: ${t.aandeel_id}`;
                 if (!yearlyDividends[year].stocks[ticker]) {
@@ -641,11 +683,25 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
         });
 
         const monthlyTobArray = Object.values(monthlyData).sort((a, b) => b.month.localeCompare(a.month));
-        const yearlyDivsArray = Object.entries(yearlyDividends).map(([year, data]) => ({ 
-            year, 
-            amount: data.total,
-            stocks: Object.values(data.stocks).sort((a,b) => b.amount - a.amount)
-        })).sort((a, b) => b.year - a.year);
+        const yearlyDivsArray = Object.entries(yearlyDividends).map(([year, data]) => {
+            const manualAmt = data.manualAmount || 0;
+            const withheldAmt = data.withheldAmount || 0;
+            // Belgische vrijstelling €833: enkel buitenlandse dividenden zonder Belgische RV boven €833 zijn belastbaar aan 30% (Code 1444)
+            const code1444Base = Math.max(0, manualAmt - 833);
+            const taxDue30 = code1444Base * 0.30;
+            // Eventueel terug te vragen Belgische RV via Code 1437 (max 30% van €833 = €249,90)
+            const reclaimable1437 = Math.min(249.90, Math.min(833, withheldAmt) * 0.30);
+            return { 
+                year, 
+                amount: data.total,
+                manualAmount: manualAmt,
+                withheldAmount: withheldAmt,
+                code1444Base,
+                taxDue30,
+                reclaimable1437,
+                stocks: Object.values(data.stocks).sort((a,b) => b.amount - a.amount)
+            };
+        }).sort((a, b) => b.year - a.year);
         
         const brokerTobList = Object.values(brokerStatsMap).sort((a, b) => b.tobAmount - a.tobAmount);
         const nowMs = Date.now();
@@ -665,7 +721,7 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
             staleBrokers: staleList,
             assetTobList: Object.values(assetMetaMap).sort((a, b) => a.ticker.localeCompare(b.ticker))
         };
-    }, [transactions, rawHoldings, displayCurrency, baselinePrices, brokerAutoTobOverrides, stockTobOverrides]);
+    }, [transactions, rawHoldings, displayCurrency, baselinePrices, brokerAutoTobOverrides, brokerAutoDivRvOverrides, stockTobOverrides]);
 
     const toggleTobPaid = async (monthGroup) => {
         if (isDemo) return;
@@ -933,7 +989,7 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                             </button>
                             <span className="text-slate-300 hidden sm:inline">•</span>
                             <Link
-                                to="/portfolio-settings"
+                                to="/profile?tab=portfolio_settings"
                                 className="inline-flex items-center gap-1 font-semibold text-slate-600 hover:text-emerald-700 transition-colors"
                             >
                                 <i className="ph-bold ph-sliders-horizontal text-sm"></i>
@@ -1156,6 +1212,21 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                             >
                                 {declaredCgYears[activeCgYear] ? '✓ Aangegeven' : 'Markeer aangegeven'}
                             </button>
+                        )}
+                        {canExportTaxReports && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                downloadCapitalGainsReportPdf(cgSummary)
+                                    .then(() => toast.success(`Meerwaardebelasting PDF-rapport (${activeCgYear}) gedownload!`))
+                                    .catch(() => toast.error('Kon PDF-rapport niet genereren.'));
+                            }}
+                            className="px-3.5 py-2 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
+                            title="Download professioneel PortfolioVR PDF-rapport voor Tax-on-web of boekhouder"
+                        >
+                            <i className="ph-bold ph-file-pdf text-sm text-emerald-600"></i>
+                            <span>PDF Rapport</span>
+                        </button>
                         )}
                         <a
                             href="https://www.minfin.fgov.be/myminfin-web/"
@@ -1584,37 +1655,72 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
             )}
 
             {/* SECTIE: JAARLIJKS DIVIDENDEN OVERZICHT */}
-            {(activeTaxSubTab === 'dividends' || activeTaxSubTab === 'all') && (
+            {(activeTaxSubTab === 'dividends' || activeTaxSubTab === 'all') && (() => {
+                const curDivRow = yearlyDivsArray.find(d => d.year === currentYear) || {
+                    amount: 0, manualAmount: 0, withheldAmount: 0, code1444Base: 0, taxDue30: 0, reclaimable1437: 0
+                };
+                return (
             <div className="space-y-4">
-                {/* Hero-actiekaart voor Dividenden (duidelijk wat je moet doen!) */}
-                <div className="bg-white p-5 sm:p-6 rounded-2xl shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                            <span className={`text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
-                                currentYearDivs > 833
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}>
-                                {currentYearDivs > 833 ? `Code 1444 aangeven (${currentYear})` : `✓ Onder €833 vrijstelling (${currentYear})`}
-                            </span>
+                {/* Hero-actiekaart voor Dividenden (exacte 30% belasting + per-broker RV!) */}
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
+                    <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <span className={`text-[11px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                                    curDivRow.taxDue30 > 0
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}>
+                                    {curDivRow.taxDue30 > 0
+                                        ? `Te betalen dividendbelasting (${currentYear})`
+                                        : `✓ €0 dividendbelasting te betalen (${currentYear})`}
+                                </span>
+                                {curDivRow.reclaimable1437 > 0 && (
+                                    <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        Tot {formatCur(curDivRow.reclaimable1437, true)} terugvraagbaar (Code 1437)
+                                    </span>
+                                )}
+                            </div>
+                            <div className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-slate-900 privacy-blur pt-0.5">
+                                {formatCur(curDivRow.taxDue30, true)}
+                            </div>
+                            <p className="text-xs text-slate-500 max-w-xl leading-relaxed">
+                                {curDivRow.taxDue30 > 0
+                                    ? `30% op ${formatCur(curDivRow.code1444Base, true)} (buitenlandse dividenden zonder Belgische RV boven €833 vrijstelling — aangeven in Code 1444).`
+                                    : `Je ontving ${formatCur(curDivRow.manualAmount)} zonder Belgische RV (vrijgesteld onder €833) en ${formatCur(curDivRow.withheldAmount)} bij brokers die al 30% RV inhielden.`}
+                            </p>
                         </div>
-                        <div className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-slate-900 privacy-blur pt-0.5">
-                            {formatCur(currentYearDivs)}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {canExportTaxReports && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    downloadDividendTaxReportPdf({ ...curDivRow, year: currentYear })
+                                        .then(() => toast.success(`Dividendbelasting PDF-rapport (${currentYear}) gedownload!`))
+                                        .catch(() => toast.error('Kon PDF-rapport niet genereren.'));
+                                }}
+                                className="px-3.5 py-2.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5"
+                            >
+                                <i className="ph-bold ph-file-pdf text-sm text-emerald-600"></i>
+                                <span>PDF Rapport ({currentYear})</span>
+                            </button>
+                            )}
+                            <a
+                                href="https://www.minfin.fgov.be/myminfin-web/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all text-center shrink-0"
+                            >
+                                Open Tax-on-web ↗
+                            </a>
                         </div>
-                        <p className="text-xs text-slate-500 max-w-xl leading-relaxed">
-                            {currentYearDivs > 833
-                                ? `Geef ${formatCur(currentYearDivs - 833)} aan in Vak VII (Code 1444) via Tax-on-web. Hield een broker al 30% RV in? Vraag tot €249,90 terug via Code 1437.`
-                                : 'Geen aangifteplicht voor buitenlandse dividenden onder €833. Hield een broker toch 30% Belgische RV in op losse aandelen? Vraag tot €249,90 terug via Code 1437.'}
-                        </p>
                     </div>
-                    <a
-                        href="https://www.minfin.fgov.be/myminfin-web/"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all text-center shrink-0"
-                    >
-                        Open Tax-on-web ↗
-                    </a>
+                    <div className="px-5 sm:px-6 py-2.5 bg-[#F7F8FA] border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-500">Houdt jouw broker al 30% Belgische RV in op dividenden?</span>
+                        <Link to="/profile?tab=portfolio_settings" className="font-bold text-emerald-700 hover:underline shrink-0">
+                            Per broker instellen →
+                        </Link>
+                    </div>
                 </div>
 
             <div className="bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200/80 space-y-4">
@@ -1639,7 +1745,6 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                     <div className="md:hidden space-y-2.5">
                         {yearlyDivsArray.map(d => {
                             const isDeclared = Boolean(declaredDivYears[d.year]);
-                            const taxableExcess = Math.max(0, d.amount - 833);
                             return (
                                 <div key={`mob-div-${d.year}`} className="rounded-2xl border border-slate-200 bg-[#F7F8FA] overflow-hidden">
                                     <div className="p-3.5 bg-white flex items-center justify-between gap-2" onClick={() => toggleDivYear(d.year)}>
@@ -1649,23 +1754,24 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                                 <span className="text-sm font-extrabold text-slate-900">{d.year}</span>
                                             </div>
                                             <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                                                Code 1444: <strong className={taxableExcess > 0 ? 'text-rose-600' : 'text-emerald-700'}>{taxableExcess > 0 ? formatCur(taxableExcess) : '€ 0,00'}</strong>
+                                                Code 1444: <strong className={d.code1444Base > 0 ? 'text-rose-600' : 'text-emerald-700'}>{d.code1444Base > 0 ? formatCur(d.code1444Base, true) : '€ 0,00'}</strong>
                                             </div>
                                         </div>
                                         <div className="text-right tabular-nums">
-                                            <div className="text-base font-extrabold text-slate-900 privacy-blur">{formatCur(d.amount)}</div>
+                                            <div className="text-base font-extrabold text-slate-900 privacy-blur">{formatCur(d.taxDue30, true)}</div>
+                                            <div className="text-[10px] text-slate-400">30% te betalen (op {formatCur(d.amount)})</div>
                                             <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
                                                 isDeclared
                                                     ? 'bg-emerald-100 text-emerald-800'
-                                                    : taxableExcess > 0
+                                                    : d.taxDue30 > 0
                                                         ? 'bg-amber-100 text-amber-800'
                                                         : 'bg-slate-100 text-slate-600'
                                             }`}>
-                                                {isDeclared ? '✓ Aangegeven' : taxableExcess > 0 ? 'Aan te geven' : 'Vrijgesteld'}
+                                                {isDeclared ? '✓ Aangegeven' : d.taxDue30 > 0 ? 'Aan te geven' : 'Vrijgesteld'}
                                             </span>
                                         </div>
                                     </div>
-                                    <div className="px-3.5 py-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                    <div className="px-3.5 py-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
                                         {!isDemo && (
                                             <button
                                                 type="button"
@@ -1679,14 +1785,29 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                                 {isDeclared ? 'Ongedaan maken' : '✓ Markeer aangegeven'}
                                             </button>
                                         )}
-                                        <a
-                                            href="https://www.minfin.fgov.be/myminfin-web/"
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white border border-slate-200 text-emerald-700"
-                                        >
-                                            Tax-on-web ↗
-                                        </a>
+                                        <div className="flex items-center gap-1.5">
+                                            {canExportTaxReports && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    downloadDividendTaxReportPdf(d)
+                                                        .then(() => toast.success(`Dividendbelasting PDF-rapport (${d.year}) gedownload!`))
+                                                        .catch(() => toast.error('Kon PDF-rapport niet genereren.'));
+                                                }}
+                                                className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white border border-emerald-200 text-emerald-800"
+                                            >
+                                                PDF
+                                            </button>
+                                            )}
+                                            <a
+                                                href="https://www.minfin.fgov.be/myminfin-web/"
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white border border-slate-200 text-emerald-700"
+                                            >
+                                                Tax-on-web ↗
+                                            </a>
+                                        </div>
                                     </div>
                                 </div>
                             );
@@ -1700,14 +1821,14 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                 <tr>
                                     <th className="px-4 py-2.5 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Jaar</th>
                                     <th className="px-4 py-2.5 text-right text-xs font-bold uppercase tracking-wider text-slate-500">Netto Dividenden</th>
-                                    <th className="px-4 py-2.5 text-right text-xs font-bold uppercase tracking-wider text-slate-500">Code 1444 (Boven €833)</th>
+                                    <th className="px-4 py-2.5 text-right text-xs font-bold uppercase tracking-wider text-slate-500">Code 1444 Grondslag</th>
+                                    <th className="px-4 py-2.5 text-right text-xs font-bold uppercase tracking-wider text-slate-500">Te Betalen (30%)</th>
                                     <th className="px-4 py-2.5 text-center text-xs font-bold uppercase tracking-wider text-slate-500">Status &amp; Aangifte</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
                                 {yearlyDivsArray.map(d => {
                                     const isDeclared = Boolean(declaredDivYears[d.year]);
-                                    const taxableExcess = Math.max(0, d.amount - 833);
                                     return (
                                     <React.Fragment key={d.year}>
                                         <tr className="hover:bg-emerald-50/30 transition-colors cursor-pointer" onClick={() => toggleDivYear(d.year)}>
@@ -1715,9 +1836,19 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                                 <span className="mr-2 text-slate-400 text-xs">{expandedDivYears[d.year] ? '▼' : '▶'}</span>
                                                 {d.year}
                                             </td>
-                                            <td className="px-4 py-3.5 text-right font-extrabold text-slate-900 tabular-nums privacy-blur">{formatCur(d.amount)}</td>
-                                            <td className={`px-4 py-3.5 text-right font-extrabold tabular-nums privacy-blur ${taxableExcess > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                                                {taxableExcess > 0 ? formatCur(taxableExcess) : (isIncognito ? '€ ••••••' : '€ 0,00')}
+                                            <td className="px-4 py-3.5 text-right font-bold text-slate-900 tabular-nums privacy-blur">
+                                                {formatCur(d.amount)}
+                                                {d.withheldAmount > 0 && (
+                                                    <span className="block text-[10px] font-semibold text-emerald-700">
+                                                        waarvan {formatCur(d.withheldAmount)} RV ingehouden
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td className={`px-4 py-3.5 text-right font-bold tabular-nums privacy-blur ${d.code1444Base > 0 ? 'text-amber-700' : 'text-slate-400'}`}>
+                                                {d.code1444Base > 0 ? formatCur(d.code1444Base, true) : (isIncognito ? '€ ••••••' : '€ 0,00')}
+                                            </td>
+                                            <td className={`px-4 py-3.5 text-right font-extrabold tabular-nums privacy-blur ${d.taxDue30 > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                                {formatCur(d.taxDue30, true)}
                                             </td>
                                             <td className="px-4 py-3.5 text-center">
                                                 <div className="flex items-center justify-center gap-2">
@@ -1728,13 +1859,28 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                                         className={`px-3 py-1 rounded-full text-xs font-bold border transition-colors ${
                                                             isDeclared
                                                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                                                : taxableExcess > 0
+                                                                : d.taxDue30 > 0
                                                                     ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
                                                                     : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                                                         }`}
                                                     >
-                                                        {isDeclared ? 'Aangegeven ✔' : taxableExcess > 0 ? 'Markeer aangegeven' : 'Vrijgesteld / Afvinken'}
+                                                        {isDeclared ? 'Aangegeven ✔' : d.taxDue30 > 0 ? 'Markeer aangegeven' : 'Vrijgesteld / Afvinken'}
                                                     </button>
+                                                    {canExportTaxReports && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            downloadDividendTaxReportPdf(d)
+                                                                .then(() => toast.success(`Dividendbelasting PDF-rapport (${d.year}) gedownload!`))
+                                                                .catch(() => toast.error('Kon PDF-rapport niet genereren.'));
+                                                        }}
+                                                        className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                                        title={`Download PortfolioVR PDF-rapport voor ${d.year}`}
+                                                    >
+                                                        PDF Rapport
+                                                    </button>
+                                                    )}
                                                     <a
                                                         href="https://www.minfin.fgov.be/myminfin-web/"
                                                         target="_blank"
@@ -1749,7 +1895,7 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                                         </tr>
                                         {expandedDivYears[d.year] && (
                                             <tr>
-                                                <td colSpan="4" className="bg-[#F7F8FA] p-4 border-b border-slate-200">
+                                                <td colSpan="5" className="bg-[#F7F8FA] p-4 border-b border-slate-200">
                                                     <table className="min-w-full text-xs text-left text-slate-600 bg-white border border-slate-200 rounded-xl overflow-hidden">
                                                         <thead className="bg-slate-50">
                                                             <tr>
@@ -1783,7 +1929,8 @@ const TaxesTab = ({ transactions, rawHoldings, displayCurrency, onUpdate }) => {
                 )}
             </div>
             </div>
-            )}
+                );
+            })()}
 
             {/* SECTIE: ETF TOB-TARIEVEN CONTROLEREN (STANDAARD ENKEL ETF's, AANDELEN/CRYPTO OPTIONEEL) */}
             {(activeTaxSubTab === 'tob' || activeTaxSubTab === 'all') && assetTobList.length > 0 && (() => {

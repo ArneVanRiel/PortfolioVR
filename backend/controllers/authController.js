@@ -14,11 +14,22 @@ const {
 const {
     isPublicAccessEnabled,
     setPublicAccessEnabled,
+    isPublicLoginEnabled,
+    setPublicLoginEnabled,
+    isPublicRegisterEnabled,
+    setPublicRegisterEnabled,
     getAppCatalog,
     setAppCatalog,
     getAppSettings,
-    PUBLIC_ACCESS_DISABLED_MESSAGE
+    PUBLIC_ACCESS_DISABLED_MESSAGE,
+    PUBLIC_LOGIN_DISABLED_MESSAGE,
+    PUBLIC_REGISTER_DISABLED_MESSAGE
 } = require('../config/appSettings');
+const {
+    generateTotpSecret,
+    verifyTotpToken,
+    generateTotpQrDataUrl
+} = require('../utils/totp');
 
 // In-memory store voor OTP's
 const otpStore = new Map();
@@ -86,6 +97,16 @@ const ensureRolesTableAndColumns = async () => {
             IF COL_LENGTH('PF_Users', 'onboarding_completed') IS NULL
             BEGIN
                 ALTER TABLE PF_Users ADD onboarding_completed BIT NOT NULL DEFAULT 0;
+            END;
+
+            IF COL_LENGTH('PF_Users', 'totp_secret') IS NULL
+            BEGIN
+                ALTER TABLE PF_Users ADD totp_secret NVARCHAR(128) NULL;
+            END;
+
+            IF COL_LENGTH('PF_Users', 'totp_enabled') IS NULL
+            BEGIN
+                ALTER TABLE PF_Users ADD totp_enabled BIT NOT NULL DEFAULT 0;
             END;
         `);
 
@@ -284,13 +305,28 @@ const loginStep1 = async (req, res) => {
 
     const resolved = await resolvePermissionsForUserRow(user);
     if (resolved.role !== 'admin') {
-      const publicEnabled = await isPublicAccessEnabled();
-      if (!publicEnabled) {
+      const loginEnabled = await isPublicLoginEnabled();
+      if (!loginEnabled) {
         return res.status(403).json({
-          message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-          code: 'PUBLIC_ACCESS_DISABLED'
+          message: PUBLIC_LOGIN_DISABLED_MESSAGE,
+          code: 'PUBLIC_LOGIN_DISABLED'
         });
       }
+    }
+
+    // Controleer of 2FA (Authenticator App / TOTP) ingeschakeld is voor deze gebruiker
+    if (Boolean(user.totp_enabled) && user.totp_secret) {
+      const temp2faToken = jwt.sign(
+        { purpose: '2fa_verify', userId: user.id, rememberMe: Boolean(rememberMe) },
+        process.env.JWT_SECRET,
+        { expiresIn: '5m' }
+      );
+      return res.json({
+        requires2FA: true,
+        temp2faToken,
+        username: user.username,
+        message: 'Vul de 6-cijferige code uit je Authenticator-app in.'
+      });
     }
 
     // Direct veilig inloggen met wachtwoord (tenzij ENABLE_EMAIL_OTP=true expliciet is ingeschakeld)
@@ -399,12 +435,12 @@ const loginStep2 = async (req, res) => {
         const user = storedOtpData.user;
         const resolved = await resolvePermissionsForUserRow(user);
         if (resolved.role !== 'admin') {
-            const publicEnabled = await isPublicAccessEnabled();
-            if (!publicEnabled) {
+            const loginEnabled = await isPublicLoginEnabled();
+            if (!loginEnabled) {
                 otpStore.delete(username);
                 return res.status(403).json({
-                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-                    code: 'PUBLIC_ACCESS_DISABLED'
+                    message: PUBLIC_LOGIN_DISABLED_MESSAGE,
+                    code: 'PUBLIC_LOGIN_DISABLED'
                 });
             }
         }
@@ -465,11 +501,11 @@ const getMe = async (req, res) => {
 
         const resolved = await resolvePermissionsForUserRow(user);
         if (resolved.role !== 'admin') {
-            const publicEnabled = await isPublicAccessEnabled();
-            if (!publicEnabled) {
+            const loginEnabled = await isPublicLoginEnabled();
+            if (!loginEnabled) {
                 return res.status(403).json({
-                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-                    code: 'PUBLIC_ACCESS_DISABLED'
+                    message: PUBLIC_LOGIN_DISABLED_MESSAGE,
+                    code: 'PUBLIC_LOGIN_DISABLED'
                 });
             }
         }
@@ -495,6 +531,7 @@ const getMe = async (req, res) => {
             enabled_modules: parseEnabledModules(user.enabled_modules_json, role === 'admin'),
             onboarding_completed: role === 'admin' ? true : Boolean(user.onboarding_completed),
             must_change_password: Boolean(user.must_change_password),
+            totp_enabled: Boolean(user.totp_enabled),
             default_currency: user.default_currency || 'EUR'
         });
     } catch (error) {
@@ -637,7 +674,8 @@ const getProfile = async (req, res) => {
                    ISNULL(min_order_amount, 100.0) as min_order_amount,
                    ISNULL(min_order_skip_threshold, 50.0) as min_order_skip_threshold,
                    ISNULL(transaction_fee, 1.0) as transaction_fee,
-                   ISNULL(tax_rate_pct, 0.35) as tax_rate_pct
+                   ISNULL(tax_rate_pct, 0.35) as tax_rate_pct,
+                   ISNULL(totp_enabled, 0) as totp_enabled
             FROM PF_Users WHERE id = @id
         `);
         
@@ -659,6 +697,7 @@ const getProfile = async (req, res) => {
             strategy_mode: resolved.strategy_mode,
             permissions: resolved.permissions,
             must_change_password: Boolean(user.must_change_password),
+            totp_enabled: Boolean(user.totp_enabled),
             linkedProviders
         });
     } catch (error) {
@@ -1237,11 +1276,11 @@ const loginProvider = async (req, res) => {
 
         const resolved = await resolvePermissionsForUserRow(user);
         if (resolved.role !== 'admin') {
-            const publicEnabled = await isPublicAccessEnabled();
-            if (!publicEnabled) {
+            const loginEnabled = await isPublicLoginEnabled();
+            if (!loginEnabled) {
                 return res.status(403).json({
-                    message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-                    code: 'PUBLIC_ACCESS_DISABLED'
+                    message: PUBLIC_LOGIN_DISABLED_MESSAGE,
+                    code: 'PUBLIC_LOGIN_DISABLED'
                 });
             }
         }
@@ -1487,18 +1526,31 @@ const updateMyStrategyMode = async (req, res) => {
     }
 };
 
-// --- PUBLIEKE TOEGANG & GLOBALE APP-INSTELLINGEN (MASTER-SCHAKELAAR) ---
+// --- PUBLIEKE TOEGANG & GLOBALE APP-INSTELLINGEN (GESPLITSTE SCHAKELAARS) ---
 const getPublicStatus = async (req, res) => {
     try {
-        const allowPublicAccess = await isPublicAccessEnabled();
+        const [allowPublicLogin, allowPublicRegister] = await Promise.all([
+            isPublicLoginEnabled(),
+            isPublicRegisterEnabled()
+        ]);
         res.json({
-            allowPublicAccess,
-            message: allowPublicAccess ? null : PUBLIC_ACCESS_DISABLED_MESSAGE
+            allowPublicAccess: allowPublicLogin && allowPublicRegister,
+            allowPublicLogin,
+            allowPublicRegister,
+            loginMessage: allowPublicLogin ? null : PUBLIC_LOGIN_DISABLED_MESSAGE,
+            registerMessage: allowPublicRegister ? null : PUBLIC_REGISTER_DISABLED_MESSAGE,
+            message: (!allowPublicLogin && !allowPublicRegister)
+                ? PUBLIC_ACCESS_DISABLED_MESSAGE
+                : (!allowPublicLogin ? PUBLIC_LOGIN_DISABLED_MESSAGE : (!allowPublicRegister ? PUBLIC_REGISTER_DISABLED_MESSAGE : null))
         });
     } catch (error) {
         console.error('Fout bij ophalen publieke status:', error);
         res.json({
             allowPublicAccess: false,
+            allowPublicLogin: false,
+            allowPublicRegister: false,
+            loginMessage: PUBLIC_LOGIN_DISABLED_MESSAGE,
+            registerMessage: PUBLIC_REGISTER_DISABLED_MESSAGE,
             message: PUBLIC_ACCESS_DISABLED_MESSAGE
         });
     }
@@ -1516,15 +1568,25 @@ const getAppSettingsHandler = async (req, res) => {
 
 const updateAppSettingsHandler = async (req, res) => {
     try {
-        const { allowPublicAccess, appCatalog } = req.body;
-        let updatedPublic = null;
+        const { allowPublicAccess, allowPublicLogin, allowPublicRegister, appCatalog } = req.body;
+        let updatedAny = false;
         let updatedCatalog = null;
 
         if (typeof allowPublicAccess === 'boolean') {
-            updatedPublic = await setPublicAccessEnabled(allowPublicAccess);
+            await setPublicAccessEnabled(allowPublicAccess);
+            updatedAny = true;
+        }
+        if (typeof allowPublicLogin === 'boolean') {
+            await setPublicLoginEnabled(allowPublicLogin);
+            updatedAny = true;
+        }
+        if (typeof allowPublicRegister === 'boolean') {
+            await setPublicRegisterEnabled(allowPublicRegister);
+            updatedAny = true;
         }
         if (appCatalog && typeof appCatalog === 'object') {
             updatedCatalog = await setAppCatalog(appCatalog);
+            updatedAny = true;
             // Overkoepelend: zet alle uitgeschakelde app_catalog-onderdelen ook direct op false bij alle niet-admin rollen
             try {
                 await ensureRolesTableAndColumns();
@@ -1554,21 +1616,29 @@ const updateAppSettingsHandler = async (req, res) => {
             }
         }
 
-        if (updatedPublic === null && updatedCatalog === null) {
+        if (!updatedAny) {
             return res.status(400).json({ message: 'Geen geldige instellingen opgegeven.' });
         }
 
         const latest = await getAppSettings();
         const { roles: latestRoles } = await fetchRolesMapFromDb();
         const proFeatures = computeActiveProFeatures(latestRoles, latest.appCatalog);
+        let msg = 'Instellingen opgeslagen.';
+        if (updatedCatalog !== null) {
+            msg = 'App-beschikbaarheid opgeslagen! Enkel ingeschakelde onderdelen zijn nu beschikbaar voor rollen en gebruikers.';
+        } else if (typeof allowPublicLogin === 'boolean') {
+            msg = latest.allowPublicLogin
+                ? 'Inloggen voor gebruikers staat nu AAN.'
+                : 'Inloggen voor gebruikers staat nu UIT (enkel beheerders kunnen inloggen).';
+        } else if (typeof allowPublicRegister === 'boolean') {
+            msg = latest.allowPublicRegister
+                ? 'Nieuwe registraties staan nu AAN.'
+                : 'Nieuwe registraties staan nu UIT.';
+        }
         res.json({
             ...latest,
             pro_features: proFeatures,
-            message: updatedCatalog !== null
-                ? 'App-beschikbaarheid opgeslagen! Enkel ingeschakelde onderdelen zijn nu beschikbaar voor rollen en gebruikers.'
-                : (latest.allowPublicAccess
-                    ? 'Registreren en aanmelden voor gebruikers staat nu AAN.'
-                    : 'Registreren en aanmelden staat nu UIT (enkel beheerders kunnen inloggen).')
+            message: msg
         });
     } catch (error) {
         console.error('Fout bij bijwerken app-instellingen:', error);
@@ -1578,11 +1648,11 @@ const updateAppSettingsHandler = async (req, res) => {
 
 const publicRegister = async (req, res) => {
     try {
-        const publicEnabled = await isPublicAccessEnabled();
-        if (!publicEnabled) {
+        const registerEnabled = await isPublicRegisterEnabled();
+        if (!registerEnabled) {
             return res.status(403).json({
-                message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-                code: 'PUBLIC_ACCESS_DISABLED'
+                message: PUBLIC_REGISTER_DISABLED_MESSAGE,
+                code: 'PUBLIC_REGISTER_DISABLED'
             });
         }
 
@@ -1709,6 +1779,170 @@ const updateMyModules = async (req, res) => {
     }
 };
 
+// --- TWEESTAPSVERIFICATIE (2FA — AUTHENTICATOR APP / TOTP) ---
+const setup2FA = async (req, res) => {
+    try {
+        await ensureRolesTableAndColumns();
+        const callerId = Number(req.user?.actualUserId || req.user?.userID);
+        const userReq = new sql.Request();
+        userReq.input('id', sql.Int, callerId);
+        const userRes = await userReq.query('SELECT id, username, email, totp_enabled FROM PF_Users WHERE id = @id');
+        if (userRes.recordset.length === 0) {
+            return res.status(404).json({ message: 'Gebruiker niet gevonden.' });
+        }
+        const user = userRes.recordset[0];
+        const secret = generateTotpSecret(20);
+
+        const saveReq = new sql.Request();
+        saveReq.input('id', sql.Int, callerId);
+        saveReq.input('secret', sql.NVarChar, secret);
+        await saveReq.query('UPDATE PF_Users SET totp_secret = @secret WHERE id = @id');
+
+        const { qrDataUrl } = await generateTotpQrDataUrl({
+            secret,
+            accountName: user.email || user.username,
+            issuer: 'PortfolioVR'
+        });
+
+        res.json({
+            secret,
+            qrDataUrl,
+            totp_enabled: Boolean(user.totp_enabled)
+        });
+    } catch (error) {
+        console.error('Fout bij opzetten 2FA:', error);
+        res.status(500).json({ message: 'Kon 2FA QR-code niet genereren.' });
+    }
+};
+
+const enable2FA = async (req, res) => {
+    try {
+        await ensureRolesTableAndColumns();
+        const callerId = Number(req.user?.actualUserId || req.user?.userID);
+        const { code } = req.body;
+        if (!code) {
+            return res.status(400).json({ message: 'Vul de 6-cijferige code uit je Authenticator-app in.' });
+        }
+
+        const userReq = new sql.Request();
+        userReq.input('id', sql.Int, callerId);
+        const userRes = await userReq.query('SELECT totp_secret FROM PF_Users WHERE id = @id');
+        const secret = userRes.recordset[0]?.totp_secret;
+        if (!secret) {
+            return res.status(400).json({ message: 'Start eerst de 2FA-instelling om een QR-code aan te maken.' });
+        }
+
+        if (!verifyTotpToken(secret, code)) {
+            return res.status(401).json({ message: 'Ongeldige 6-cijferige code. Controleer de tijd op je toestel en probeer opnieuw.' });
+        }
+
+        const updReq = new sql.Request();
+        updReq.input('id', sql.Int, callerId);
+        await updReq.query('UPDATE PF_Users SET totp_enabled = 1 WHERE id = @id');
+
+        res.json({
+            message: 'Tweestapsverificatie (2FA) is nu actief voor je account!',
+            totp_enabled: true
+        });
+    } catch (error) {
+        console.error('Fout bij inschakelen 2FA:', error);
+        res.status(500).json({ message: 'Serverfout bij inschakelen van 2FA.' });
+    }
+};
+
+const disable2FA = async (req, res) => {
+    try {
+        await ensureRolesTableAndColumns();
+        const callerId = Number(req.user?.actualUserId || req.user?.userID);
+        const { code } = req.body;
+
+        const userReq = new sql.Request();
+        userReq.input('id', sql.Int, callerId);
+        const userRes = await userReq.query('SELECT totp_secret, totp_enabled FROM PF_Users WHERE id = @id');
+        const row = userRes.recordset[0];
+        if (!row || !row.totp_enabled) {
+            return res.json({ message: '2FA stond al uit.', totp_enabled: false });
+        }
+
+        if (!code || !verifyTotpToken(row.totp_secret, code)) {
+            return res.status(401).json({ message: 'Vul een geldige 6-cijferige Authenticator-code in om 2FA uit te schakelen.' });
+        }
+
+        const updReq = new sql.Request();
+        updReq.input('id', sql.Int, callerId);
+        await updReq.query('UPDATE PF_Users SET totp_enabled = 0, totp_secret = NULL WHERE id = @id');
+
+        res.json({
+            message: 'Tweestapsverificatie (2FA) is uitgeschakeld.',
+            totp_enabled: false
+        });
+    } catch (error) {
+        console.error('Fout bij uitschakelen 2FA:', error);
+        res.status(500).json({ message: 'Serverfout bij uitschakelen van 2FA.' });
+    }
+};
+
+const verify2FALogin = async (req, res) => {
+    try {
+        await ensureRolesTableAndColumns();
+        const { temp2faToken, code } = req.body;
+        if (!temp2faToken || !code) {
+            return res.status(400).json({ message: 'Sessie-token en 6-cijferige code zijn verplicht.' });
+        }
+
+        let payload;
+        try {
+            payload = jwt.verify(temp2faToken, process.env.JWT_SECRET);
+        } catch {
+            return res.status(401).json({ message: 'Je 2FA-sessie is verlopen. Log opnieuw in.' });
+        }
+
+        if (payload.purpose !== '2fa_verify' || !payload.userId) {
+            return res.status(401).json({ message: 'Ongeldig 2FA-token.' });
+        }
+
+        const userReq = new sql.Request();
+        userReq.input('id', sql.Int, Number(payload.userId));
+        const userRes = await userReq.query('SELECT * FROM PF_Users WHERE id = @id');
+        if (userRes.recordset.length === 0) {
+            return res.status(404).json({ message: 'Gebruiker niet gevonden.' });
+        }
+
+        const user = userRes.recordset[0];
+        if (!verifyTotpToken(user.totp_secret, code)) {
+            return res.status(401).json({ message: 'Onjuiste 6-cijferige code. Probeer het opnieuw.' });
+        }
+
+        const resolved = await resolvePermissionsForUserRow(user);
+        const expiresIn = payload.rememberMe ? '30d' : '12h';
+        const token = jwt.sign(
+            { username: user.username, userID: user.id, actualUserId: user.id, role: resolved.role, strategy_mode: resolved.strategy_mode },
+            process.env.JWT_SECRET,
+            { expiresIn }
+        );
+
+        const updateReq = new sql.Request();
+        updateReq.input('id', sql.Int, user.id);
+        await updateReq.query('UPDATE PF_Users SET last_login = GETDATE() WHERE id = @id');
+
+        res.json({
+            token,
+            username: user.username,
+            userID: user.id,
+            role: resolved.role,
+            role_name: resolved.role_name,
+            strategy_mode: resolved.strategy_mode,
+            permissions: resolved.permissions,
+            must_change_password: Boolean(user.must_change_password),
+            default_currency: user.default_currency || 'EUR',
+            expiresIn
+        });
+    } catch (error) {
+        console.error('Fout bij 2FA login verificatie:', error);
+        res.status(500).json({ message: 'Serverfout bij 2FA verificatie.' });
+    }
+};
+
 module.exports = { 
     loginStep1, 
     loginStep2, 
@@ -1719,6 +1953,10 @@ module.exports = {
     getAppSettingsHandler,
     updateAppSettingsHandler,
     updateMyModules,
+    setup2FA,
+    enable2FA,
+    disable2FA,
+    verify2FALogin,
     getProfile, 
     updateProfile, 
     updatePassword, 

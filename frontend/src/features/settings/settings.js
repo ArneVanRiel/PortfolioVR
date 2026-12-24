@@ -26,6 +26,8 @@ const PRIVILEGE_TREE = [
             { key: "canUseStockStrategy", type: "subtab", label: "Strategie Assistent (Aandelen/Crypto) & Doelen", desc: "Koop-/verkoopkansen en doelen/portefeuille-views.", icon: "ph-sparkle" },
             { key: "canUseEtfStrategy", type: "subtab", label: "Strategie Assistent (ETF DCA)", desc: "Maandelijks ETF aankoopschema & dip-buy signalen.", icon: "ph-chart-line" },
             { key: "canUseBrokerApiSync", type: "feature", label: "Functie: Broker API Koppelingen (eToro / DEGIRO Sync)", desc: "Automatische synchronisatie via API-sleutel. Uit = enkel handmatig & CSV.", icon: "ph-plug" },
+            { key: "canUsePortfolioTimeline", type: "feature", label: "Functie: Tijdmachine & Geavanceerde Groepering", desc: "Terugkijken in de tijd op Overzicht en groeperen op Sector, Broker of Assettype.", icon: "ph-clock-counter-clockwise" },
+            { key: "canExportTaxReports", type: "feature", label: "Functie: Fiscale PDF-rapporten & DivTax Invulkaart", desc: "Downloaden van ingevulde TOB 120-TA, DivTax bijlage, Dividend- en Meerwaarde-PDF's.", icon: "ph-file-pdf" },
         ]
     },
     {
@@ -86,6 +88,8 @@ const DEFAULT_APP_CATALOG_FALLBACK = {
     canUseStockStrategy: false,
     canUseEtfStrategy: false,
     canUseBrokerApiSync: true,
+    canUsePortfolioTimeline: true,
+    canExportTaxReports: true,
     canViewDataStatus: false,
     canReceiveStrategyAlerts: false,
     canViewScreener: false,
@@ -210,6 +214,20 @@ const PERMISSION_ITEMS = [
         label: "Functie: Broker API Koppelingen (eToro API & DEGIRO Sync)",
         desc: "Automatische sync via API-sleutel (Premium). Uit = enkel handmatig en CSV-upload.",
         icon: "ph-plug"
+    },
+    {
+        key: "canUsePortfolioTimeline",
+        group: "3. Functies",
+        label: "Functie: Tijdmachine & Geavanceerde Groepering",
+        desc: "Terugkijken in de tijd op Overzicht en groeperen op Sector, Broker of Assettype.",
+        icon: "ph-clock-counter-clockwise"
+    },
+    {
+        key: "canExportTaxReports",
+        group: "3. Functies",
+        label: "Functie: Fiscale PDF-rapporten & DivTax Invulkaart",
+        desc: "Downloaden van ingevulde TOB 120-TA, DivTax bijlage, Dividend- en Meerwaarde-PDF's.",
+        icon: "ph-file-pdf"
     },
     {
         key: "canViewDataStatus",
@@ -340,8 +358,9 @@ function Settings() {
     const [message, setMessage] = useState("");
     const [error, setError] = useState("");
 
-    // Globale app-instelling: master-schakelaar voor registreren & aanmelden + Niveau 1 App-beschikbaarheid (appCatalog)
-    const [allowPublicAccess, setAllowPublicAccess] = useState(false);
+    // Globale app-instelling: aparte schakelaars voor inloggen en registreren + Niveau 1 App-beschikbaarheid (appCatalog)
+    const [allowPublicLogin, setAllowPublicLogin] = useState(false);
+    const [allowPublicRegister, setAllowPublicRegister] = useState(false);
     const [savingPublicAccess, setSavingPublicAccess] = useState(false);
     const [appCatalog, setAppCatalog] = useState(DEFAULT_APP_CATALOG_FALLBACK);
     const [savingCatalog, setSavingCatalog] = useState(false);
@@ -396,8 +415,17 @@ function Settings() {
                 setRoles(rolesRes.data);
                 localStorage.setItem("all_roles_cache", JSON.stringify(rolesRes.data));
             }
-            if (appSettingsRes?.data && typeof appSettingsRes.data.allowPublicAccess === "boolean") {
-                setAllowPublicAccess(appSettingsRes.data.allowPublicAccess);
+            if (appSettingsRes?.data) {
+                if (typeof appSettingsRes.data.allowPublicLogin === "boolean") {
+                    setAllowPublicLogin(appSettingsRes.data.allowPublicLogin);
+                } else if (typeof appSettingsRes.data.allowPublicAccess === "boolean") {
+                    setAllowPublicLogin(appSettingsRes.data.allowPublicAccess);
+                }
+                if (typeof appSettingsRes.data.allowPublicRegister === "boolean") {
+                    setAllowPublicRegister(appSettingsRes.data.allowPublicRegister);
+                } else if (typeof appSettingsRes.data.allowPublicAccess === "boolean") {
+                    setAllowPublicRegister(appSettingsRes.data.allowPublicAccess);
+                }
             }
             if (appSettingsRes?.data?.appCatalog) {
                 setAppCatalog({ ...DEFAULT_APP_CATALOG_FALLBACK, ...appSettingsRes.data.appCatalog });
@@ -442,13 +470,27 @@ function Settings() {
         }
     };
 
-    const handleTogglePublicAccess = async () => {
-        const nextVal = !allowPublicAccess;
+    const handleTogglePublicLogin = async () => {
+        const nextVal = !allowPublicLogin;
         setSavingPublicAccess(true);
         try {
-            const res = await http.put("/auth/app-settings", { allowPublicAccess: nextVal });
-            setAllowPublicAccess(Boolean(res.data?.allowPublicAccess));
-            toast.success(res.data?.message || (nextVal ? "Publieke toegang ingeschakeld." : "Publieke toegang uitgeschakeld."));
+            const res = await http.put("/auth/app-settings", { allowPublicLogin: nextVal });
+            setAllowPublicLogin(Boolean(res.data?.allowPublicLogin));
+            toast.success(res.data?.message || (nextVal ? "Inloggen voor gebruikers ingeschakeld." : "Inloggen voor gebruikers uitgeschakeld."));
+        } catch (err) {
+            toast.error(err.response?.data?.message || "Kon instelling niet opslaan.");
+        } finally {
+            setSavingPublicAccess(false);
+        }
+    };
+
+    const handleTogglePublicRegister = async () => {
+        const nextVal = !allowPublicRegister;
+        setSavingPublicAccess(true);
+        try {
+            const res = await http.put("/auth/app-settings", { allowPublicRegister: nextVal });
+            setAllowPublicRegister(Boolean(res.data?.allowPublicRegister));
+            toast.success(res.data?.message || (nextVal ? "Nieuwe registraties ingeschakeld." : "Nieuwe registraties uitgeschakeld."));
         } catch (err) {
             toast.error(err.response?.data?.message || "Kon instelling niet opslaan.");
         } finally {
@@ -883,44 +925,73 @@ function Settings() {
                                 Beheer gebruikersaccounts, stel algemene rechten per rol in en test met één klik wat andere gebruikers zien.
                             </p>
                         </div>
-                        {/* Master-schakelaar: Gebruikers kunnen registreren/aanmelden */}
-                        <div className="flex items-center justify-between gap-4 px-4 py-3 rounded-xl border bg-gray-50/80 border-gray-200">
-                            <div>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-xs font-extrabold text-gray-900">
-                                        Gebruikers kunnen registreren/aanmelden
-                                    </span>
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                        allowPublicAccess
-                                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                            : "bg-red-50 text-red-700 border-red-200"
-                                    }`}>
-                                        {allowPublicAccess ? "🟢 Open" : "🔴 Enkel admins"}
-                                    </span>
+                        {/* Aparte schakelaars: Gebruikers kunnen inloggen & Nieuwe registraties */}
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border bg-slate-50/80 border-slate-200">
+                                <div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-xs font-extrabold text-slate-900">Inloggen</span>
+                                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
+                                            allowPublicLogin
+                                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                                : "bg-rose-50 text-rose-700 border-rose-200"
+                                        }`}>
+                                            {allowPublicLogin ? "Open" : "Enkel admins"}
+                                        </span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 mt-0.5">Bestaande gebruikers</p>
                                 </div>
-                                <p className="text-[11px] text-gray-500 mt-0.5">
-                                    {allowPublicAccess
-                                        ? "Bètatesters kunnen zelf registreren en inloggen (rol: fiscus_beta)."
-                                        : "Uitgeschakeld: niemand buiten admins kan inloggen of registreren."}
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={allowPublicAccess}
-                                disabled={savingPublicAccess}
-                                onClick={handleTogglePublicAccess}
-                                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
-                                    allowPublicAccess ? "bg-emerald-500" : "bg-gray-300"
-                                }`}
-                                title="Schakel openbare registratie en login in of uit"
-                            >
-                                <span
-                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                                        allowPublicAccess ? "translate-x-5" : "translate-x-0"
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={allowPublicLogin}
+                                    disabled={savingPublicAccess}
+                                    onClick={handleTogglePublicLogin}
+                                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                                        allowPublicLogin ? "bg-emerald-600" : "bg-slate-300"
                                     }`}
-                                />
-                            </button>
+                                    title="Schakel inloggen voor reguliere gebruikers in of uit"
+                                >
+                                    <span
+                                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                            allowPublicLogin ? "translate-x-5" : "translate-x-0"
+                                        }`}
+                                    />
+                                </button>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border bg-slate-50/80 border-slate-200">
+                                <div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-xs font-extrabold text-slate-900">Registreren</span>
+                                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
+                                            allowPublicRegister
+                                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                                : "bg-rose-50 text-rose-700 border-rose-200"
+                                        }`}>
+                                            {allowPublicRegister ? "Open" : "Gesloten"}
+                                        </span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 mt-0.5">Nieuwe accounts</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={allowPublicRegister}
+                                    disabled={savingPublicAccess}
+                                    onClick={handleTogglePublicRegister}
+                                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                                        allowPublicRegister ? "bg-emerald-600" : "bg-slate-300"
+                                    }`}
+                                    title="Schakel nieuwe registraties in of uit"
+                                >
+                                    <span
+                                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                            allowPublicRegister ? "translate-x-5" : "translate-x-0"
+                                        }`}
+                                    />
+                                </button>
+                            </div>
                         </div>
 
                         {/* Snelkiezer: Bekijk app als rol */}

@@ -11,6 +11,10 @@ const {
     getAppSettingsHandler,
     updateAppSettingsHandler,
     updateMyModules,
+    setup2FA,
+    enable2FA,
+    disable2FA,
+    verify2FALogin,
     getProfile, 
     updateProfile, 
     updatePassword, 
@@ -32,14 +36,25 @@ const {
 } = require('../controllers/authController');
 const verifyToken = require('../middleware/authMiddleware');
 const { requireAdmin, blockDemoWrites } = verifyToken;
+const {
+    loginRateLimiter,
+    registerRateLimiter,
+    twoFactorRateLimiter
+} = require('../middleware/rateLimitMiddleware');
 
-// Publieke status & inlog/registratie endpoints (beheerd door master-schakelaar allow_public_access)
+// Publieke status & inlog/registratie endpoints (beheerd door master-schakelaar allow_public_access + rate limiting)
 router.get('/public-status', getPublicStatus);
-router.post('/public-register', publicRegister);
-router.post('/login-step1', loginStep1);
-router.post('/login-step2', loginStep2);
+router.post('/public-register', registerRateLimiter, publicRegister);
+router.post('/login-step1', loginRateLimiter, loginStep1);
+router.post('/login-step2', loginRateLimiter, loginStep2);
+router.post('/2fa/verify-login', twoFactorRateLimiter, verify2FALogin);
 router.post('/logout', logout);
-router.post('/provider/login', loginProvider);
+router.post('/provider/login', loginRateLimiter, loginProvider);
+
+// Tweestapsverificatie (2FA — Authenticator App) beheren voor ingelogde gebruiker
+router.post('/2fa/setup', verifyToken, blockDemoWrites, setup2FA);
+router.post('/2fa/enable', verifyToken, blockDemoWrites, enable2FA);
+router.post('/2fa/disable', verifyToken, blockDemoWrites, disable2FA);
 
 // Globale app-instellingen (Admin-only, o.a. master-schakelaar registreren/aanmelden)
 router.get('/app-settings', verifyToken, requireAdmin, getAppSettingsHandler);

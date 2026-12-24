@@ -4,13 +4,9 @@ import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 
 const BROKERS = [
-  { id: 'etoro', name: 'eToro', type: 'both', icon: 'ph-arrows-clockwise', badge: 'Rekeningoverzicht & API' },
-  { id: 'degiro', name: 'DeGiro', type: 'both', icon: 'ph-arrows-clockwise', badge: 'Live API & CSV/Excel' },
-  { id: 'trading212', name: 'Trading 212', type: 'file', icon: 'ph-file-csv', badge: 'CSV Export' },
-  { id: 'ibkr', name: 'IBKR / Lynx', type: 'file', icon: 'ph-file-csv', badge: 'Flex Query / CSV' },
-  { id: 'freedom24', name: 'Freedom24', type: 'file', icon: 'ph-file-csv', badge: 'Account Statement' },
-  { id: 'bitvavo', name: 'Bitvavo', type: 'file', icon: 'ph-currency-btc', badge: 'CSV Export' },
-  { id: 'coinbase', name: 'Coinbase', type: 'file', icon: 'ph-currency-btc', badge: 'CSV Export' }
+  { id: 'etoro', name: 'eToro', type: 'both', icon: 'ph-file-xls', badge: 'Automatisch herkend' },
+  { id: 'degiro', name: 'DEGIRO', type: 'both', icon: 'ph-file-csv', badge: 'Automatisch herkend' },
+  { id: 'template', name: 'Andere Broker (Template)', type: 'file', icon: 'ph-table', badge: 'Bolero, Saxo, IBKR, T212...' }
 ];
 
 const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransactions = [] }) => {
@@ -54,6 +50,75 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
       return false;
     }
   })();
+
+  const showProApiTeaser = (() => {
+    if (canUseBrokerApi) return false;
+    try {
+      const rawPro = localStorage.getItem('pro_features');
+      const proObj = rawPro ? JSON.parse(rawPro) : {};
+      return Boolean(proObj.canUseBrokerApiSync);
+    } catch {
+      return false;
+    }
+  })();
+
+  const handleDownloadUniversalTemplate = () => {
+    const sampleRows = [
+      {
+        Datum: '2026-01-15',
+        Broker: 'Bolero',
+        Type: 'BUY',
+        Ticker: 'IWDA.AS',
+        ISIN: 'IE00B4L5Y983',
+        Aantal: 10,
+        Prijs: 98.50,
+        Valuta: 'EUR',
+        Kosten: 7.50,
+        Belasting: 1.18,
+      },
+      {
+        Datum: '2026-02-10',
+        Broker: 'Trade Republic',
+        Type: 'DIVIDEND',
+        Ticker: 'AAPL',
+        ISIN: 'US0378331005',
+        Aantal: 1,
+        Prijs: 12.40,
+        Valuta: 'USD',
+        Kosten: 0,
+        Belasting: 1.86,
+      },
+      {
+        Datum: '2026-02-20',
+        Broker: 'Trading 212',
+        Type: 'SELL',
+        Ticker: 'MSFT',
+        ISIN: 'US5949181045',
+        Aantal: 2,
+        Prijs: 420.00,
+        Valuta: 'USD',
+        Kosten: 0,
+        Belasting: 2.94,
+      },
+      {
+        Datum: '2026-03-01',
+        Broker: 'Bolero',
+        Type: 'DEPOSIT',
+        Ticker: 'CASH',
+        ISIN: '',
+        Aantal: 500,
+        Prijs: 1,
+        Valuta: 'EUR',
+        Kosten: 0,
+        Belasting: 0,
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Transacties');
+    XLSX.writeFile(wb, 'PortfolioVR-Import-Template.xlsx');
+    toast.success('Universeel Excel-template gedownload! Vul je rijen in en sleep het hier terug.');
+  };
 
   // Datum & tijd helpers voor versheid
   const formatTimeAgo = (dateStr) => {
@@ -961,28 +1026,31 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
           }
 
         } else {
-          // Standaard Generic CSV/Excel
+          // Universeel PortfolioVR Template & generieke CSV/Excel (werkt voor Bolero, Saxo, Trade Republic, T212, IBKR, etc.)
           parsed = rows.map(r => {
-            const ticker = r['Ticker'] || r['Symbol'] || r['Aandeel'] || r['Product'];
+            const rawType = String(r['Type'] || r['Action'] || r['Actie'] || 'BUY').trim().toUpperCase();
+            const isCashTx = rawType === 'DEPOSIT' || rawType === 'WITHDRAWAL';
+            const ticker = r['Ticker'] || r['Symbol'] || r['Aandeel'] || r['Product'] || (isCashTx ? 'CASH' : '');
             const isin = r['ISIN'] || null;
-            const qty = parseNumber(r['Quantity'] || r['Shares'] || r['Aantal']);
-            const price = parseNumber(r['Price'] || r['Cost Per Share'] || r['Prijs']);
-            if (!ticker && !isin) return null;
+            const qty = parseNumber(r['Quantity'] || r['Shares'] || r['Aantal'] || (isCashTx ? (r['Bedrag'] || r['Amount']) : 0));
+            const price = isCashTx ? 1 : parseNumber(r['Price'] || r['Cost Per Share'] || r['Prijs'] || 0);
+            if (!ticker && !isin && !isCashTx) return null;
 
+            const brokerName = String(r['Broker'] || r['Platform'] || (selectedBroker === 'template' ? 'Overige Broker' : selectedBroker)).trim();
             return {
-              ticker: ticker || isin,
+              ticker: ticker || isin || 'CASH',
               isin: isin ? String(isin).trim().toUpperCase() : null,
-              transaction_type: (r['Type'] || r['Action'] || r['Actie'] || 'BUY').toUpperCase(),
+              transaction_type: rawType,
               broker_id: 1,
-              _brokerName: selectedBroker.toUpperCase(),
-              import_source: `${selectedBroker}_upload`,
+              _brokerName: brokerName,
+              import_source: 'template_upload',
               quantity: Math.abs(qty),
               price: Math.abs(price),
-              purchase_time: r['Date'] || r['Datum'] ? new Date(r['Date'] || r['Datum']).toISOString() : new Date().toISOString(),
-              fees: parseNumber(r['Fees'] || r['Commission'] || 0),
-              taxes: parseNumber(r['Tax'] || r['Taxes'] || 0),
-              currency: r['Currency'] || r['Valuta'] || 'EUR',
-              exchange_rate: parseNumber(r['Exchange Rate'] || 1) || 1
+              purchase_time: parseAnyDate(r['Date'] || r['Datum']),
+              fees: parseNumber(r['Fees'] || r['Commission'] || r['Kosten'] || 0),
+              taxes: parseNumber(r['Tax'] || r['Taxes'] || r['Belasting'] || 0),
+              currency: String(r['Currency'] || r['Valuta'] || 'EUR').trim().toUpperCase(),
+              exchange_rate: parseNumber(r['Exchange Rate'] || r['Wisselkoers'] || 1) || 1
             };
           }).filter(Boolean);
         }
@@ -1131,79 +1199,40 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
           </button>
         </div>
 
-        {/* Broker Tabs */}
-        <div className="px-6 pt-4 pb-2 border-b border-gray-100 flex items-center gap-2 overflow-x-auto bg-white scrollbar-none">
+        {/* Broker Tabs (Calm FinTech Emerald: 3 eerlijke, duidelijke keuzes) */}
+        <div className="px-6 pt-3.5 pb-3 border-b border-slate-100 flex items-center gap-2 overflow-x-auto bg-white scrollbar-none">
           {BROKERS.map(b => (
             <button
               key={b.id}
               onClick={() => { setSelectedBroker(b.id); setShowReview(false); }}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 ${
+              className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 border ${
                 selectedBroker === b.id
-                  ? 'bg-slate-900 text-white shadow-md'
-                  : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
+                  : 'bg-[#F7F8FA] hover:bg-slate-100 text-slate-700 border-slate-200'
               }`}
             >
               <i className={`ph-bold ${b.icon} text-sm`}></i>
               <span>{b.name}</span>
-              {brokerSettings[b.id]?.sync_status === 'ok' && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-              )}
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold hidden sm:inline ${
+                selectedBroker === b.id ? 'bg-white/20 text-white' : 'bg-white text-slate-500 border border-slate-200'
+              }`}>
+                {b.badge}
+              </span>
             </button>
           ))}
         </div>
 
-        {/* Platform Data-Versheid & Leeftijd Banner */}
-        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-6 py-4 border-b border-indigo-900/40">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center justify-center shrink-0 text-xl shadow-inner">
-                <i className="ph-fill ph-clock-countdown text-amber-400"></i>
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-black uppercase tracking-wider text-indigo-300">Data-Status Platform</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                    🟢 {syncMeta?.overallTotalTx || allExistingTransactions?.length || 0} transacties in database
-                  </span>
-                </div>
-                <div className="text-xs text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span>
-                    Laatste export geüpload: <strong className="text-white font-bold">{syncMeta?.overallLatestImport ? formatDateFull(syncMeta.overallLatestImport) : 'Onbekend'}</strong>{' '}
-                    <span className="text-amber-300 font-semibold">({formatTimeAgo(syncMeta?.overallLatestImport)})</span>
-                  </span>
-                  <span className="text-slate-500 hidden sm:inline">•</span>
-                  <span>
-                    Meest recente transactie: <strong className="text-white font-bold">{syncMeta?.overallLatestTrade ? formatDateShort(syncMeta.overallLatestTrade) : '-'}</strong>
-                  </span>
-                  {syncMeta?.latestPriceDate && (
-                    <>
-                      <span className="text-slate-500 hidden sm:inline">•</span>
-                      <span>
-                        Beurskoersen: <strong className="text-emerald-400 font-bold">{formatDateShort(syncMeta.latestPriceDate)}</strong> <span className="text-emerald-300 text-[10px]">(Actueel)</span>
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 self-start md:self-center shrink-0">
-              <span className="text-[11px] text-amber-200/95 bg-amber-500/15 border border-amber-500/30 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-semibold">
-                <i className="ph-fill ph-shield-check text-amber-400 text-sm"></i>
-                <span>Slimme duplicaatfilter actief</span>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Uitleg over exportdatum en duplicaten */}
-        <div className="px-6 py-2.5 bg-blue-50/80 border-b border-blue-100/90 flex items-center justify-between text-xs text-blue-950">
+        {/* Rustige, compacte status- en duplicaatfilter balk */}
+        <div className="px-6 py-2.5 bg-[#F7F8FA] border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <div className="flex items-center gap-2">
-            <i className="ph-fill ph-info text-blue-600 text-sm shrink-0"></i>
+            <i className="ph-fill ph-shield-check text-emerald-600 text-base shrink-0"></i>
             <span>
-              <strong>Tip bij een nieuwe export:</strong> Je hoeft bij je broker <u>niet</u> te filteren op datum. Upload gerust een overlappende periode of je volledige rekeningoverzicht; alle reeds bekende transacties worden automatisch herkend en overgeslagen.
+              <strong>Slimme duplicaatfilter actief:</strong> Upload gerust een volledige export of overlappende periode — bekende transacties worden automatisch overgeslagen.
             </span>
           </div>
+          <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">
+            {syncMeta?.overallTotalTx || allExistingTransactions?.length || 0} transacties in grootboek
+          </span>
         </div>
 
         {/* Modal Body */}
@@ -1361,7 +1390,7 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 <button
                   onClick={handleConfirmImport}
                   disabled={loading}
-                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow-md text-xs transition-all disabled:opacity-50"
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm text-xs transition-all disabled:opacity-50"
                 >
                   {loading ? 'Bezig met importeren...' : `Bevestig Import (${previewData.filter(r => r._selected).length} transacties)`}
                 </button>
@@ -1416,8 +1445,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                       <p className="text-[11px] text-emerald-700">Pas direct je actuele cash saldo aan na recente aan- of verkopen.</p>
                     </div>
                   </div>
-                  <span className="text-xs font-bold text-emerald-900 bg-white px-2.5 py-1 rounded-lg border border-emerald-200">
-                    Huidig: ${brokerSettings['etoro']?.cash_balance ? parseFloat(brokerSettings['etoro'].cash_balance).toFixed(2) : '1.79'}
+                  <span className="text-xs font-bold text-emerald-900 bg-white px-2.5 py-1 rounded-lg border border-emerald-200 tabular-nums">
+                    Huidig: ${brokerSettings['etoro']?.cash_balance ? parseFloat(brokerSettings['etoro'].cash_balance).toFixed(2) : '0.00'}
                   </span>
                 </div>
 
@@ -1488,7 +1517,7 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow-xs transition-all flex items-center gap-1.5"
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
                   >
                     <i className="ph-bold ph-folder-open"></i>
                     Kies eToro Bestand
@@ -1505,8 +1534,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* 3. API KOPPELING (beschikbaar via rol-privilege canUseBrokerApiSync; subtiele PRO-melding voor Gratis) */}
-              {!canUseBrokerApi && (
+              {/* 3. API KOPPELING (beschikbaar via rol-privilege canUseBrokerApiSync; PRO-melding enkel als Premium actief is) */}
+              {showProApiTeaser && (
                 <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-start gap-3 text-xs text-amber-950">
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 shrink-0 mt-0.5">
                     🔒 PRO
@@ -1631,8 +1660,8 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 </div>
               </div>
 
-              {/* Directe DeGiro Cash Saldo Aanpassing & Live API (beschikbaar via rol-privilege canUseBrokerApiSync) */}
-              {!canUseBrokerApi && (
+              {/* Directe DeGiro Cash Saldo Aanpassing & Live API (PRO-melding enkel als Premium actief is) */}
+              {showProApiTeaser && (
                 <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-start gap-3 text-xs text-amber-950">
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 shrink-0 mt-0.5">
                     🔒 PRO
@@ -1887,10 +1916,10 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow-sm text-xs transition-all flex items-center gap-2"
+                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm text-xs transition-all flex items-center gap-2"
                   >
                     <i className="ph-bold ph-folder-open"></i>
-                    Kies DeGiro CSV / Excel Bestand
+                    Kies DEGIRO CSV / Excel Bestand
                   </button>
                 </div>
 
@@ -1907,35 +1936,46 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
             </div>
 
           ) : (
-            /* WEERGAVE 4: TRADING 212 / IBKR / OVERIGE BESTANDSUPLOAD */
-            <div className="max-w-2xl mx-auto space-y-6 text-center">
-              <div className="space-y-2">
-                <h3 className="text-2xl font-black text-gray-900">
-                  {BROKERS.find(b => b.id === selectedBroker)?.name}
-                </h3>
-                <p className="text-xs text-gray-500 max-w-md mx-auto">
-                  ✓ Volledig automatisch — inclusief cash, dividend en splitsingen.
-                </p>
+            /* WEERGAVE 4: UNIVERSEEL PORTFOLIOVR TEMPLATE VOOR ALLE ANDERE BROKERS */
+            <div className="max-w-2xl mx-auto space-y-5">
+              <div className="p-5 rounded-2xl bg-emerald-50/60 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-sm font-extrabold text-emerald-950 flex items-center gap-2">
+                    <i className="ph-fill ph-file-xls text-emerald-600 text-lg"></i>
+                    <span>Stap 1: Download het Universele Import-Template</span>
+                  </div>
+                  <p className="text-xs text-emerald-900/80 leading-relaxed">
+                    Gebruik je <strong>Bolero, Saxo, Trade Republic, Trading 212, IBKR, Keytrade of BUX</strong>? Vul je aankopen, verkopen, dividenden en stortingen in ons kant-en-klare Excel-sjabloon (met voorbeeldrijen).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadUniversalTemplate}
+                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <i className="ph-bold ph-download-simple text-sm"></i>
+                  <span>Download Template (.xlsx)</span>
+                </button>
               </div>
 
               <div
                 onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
                 onDragLeave={() => setDragActive(false)}
                 onDrop={handleDrop}
-                className={`p-8 rounded-3xl border-2 border-dashed transition-all flex flex-col items-center justify-center space-y-4 ${
-                  dragActive ? 'border-indigo-600 bg-indigo-50/50' : 'border-gray-300 bg-slate-50/50 hover:bg-slate-50'
+                className={`p-7 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center space-y-3 text-center ${
+                  dragActive ? 'border-emerald-600 bg-emerald-50/40' : 'border-slate-300 bg-[#F7F8FA] hover:bg-white'
                 }`}
               >
-                <div className="w-14 h-14 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center text-2xl shadow-inner">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center text-2xl">
                   <i className="ph-bold ph-upload-simple"></i>
                 </div>
 
                 <div>
-                  <div className="font-bold text-gray-800 text-sm">
-                    Sleep je exportbestand hierheen
+                  <div className="font-extrabold text-slate-900 text-sm">
+                    Stap 2: Upload je ingevulde template
                   </div>
-                  <div className="text-xs text-gray-400 mt-0.5">
-                    Ondersteunt .csv, .xlsx en .xls
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    Ondersteunt .xlsx, .xls en .csv — inclusief BUY, SELL, DIVIDEND, DEPOSIT &amp; WITHDRAWAL
                   </div>
                 </div>
 
@@ -1948,14 +1988,31 @@ const BrokerSyncModal = ({ isOpen, onClose, onImportSuccess, allExistingTransact
                 />
 
                 <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-2xl shadow-lg shadow-indigo-500/25 text-xs transition-all flex items-center gap-2"
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm text-xs transition-all flex items-center gap-2"
                 >
                   <i className="ph-bold ph-folder-open"></i>
-                  Kies je exportbestand
+                  <span>Kies ingevuld bestand</span>
                 </button>
               </div>
 
+              <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                <strong className="text-slate-800">Ondersteunde kolommen:</strong>{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Datum</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Broker</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Type</code> (BUY/SELL/DIVIDEND/DEPOSIT/WITHDRAWAL),{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Ticker</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">ISIN</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Aantal</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Prijs</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Valuta</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Kosten</code>,{' '}
+                <code className="text-emerald-800 bg-emerald-50 px-1 py-0.5 rounded">Belasting</code>.
+                <span className="block text-slate-400 mt-1">
+                  💡 In toekomstige updates voegen we directe automatische herkenning toe voor o.a. Bolero, Saxo, Trade Republic en Trading 212.
+                </span>
+              </div>
             </div>
           )}
 

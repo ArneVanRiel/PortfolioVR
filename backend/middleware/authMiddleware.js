@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { sql } = require('../config/database');
-const { isPublicAccessEnabled, getAppCatalog, PUBLIC_ACCESS_DISABLED_MESSAGE } = require('../config/appSettings');
+const { isPublicLoginEnabled, getAppCatalog, PUBLIC_LOGIN_DISABLED_MESSAGE } = require('../config/appSettings');
 
 const ALL_TRUE_PERMISSIONS = {
   canViewBudget: true,
@@ -15,6 +15,8 @@ const ALL_TRUE_PERMISSIONS = {
   canViewPortfolioMetrics: true,
   canViewPortfolioIncome: true,
   canUseBrokerApiSync: true,
+  canUsePortfolioTimeline: true,
+  canExportTaxReports: true,
   canUseStockStrategy: true,
   canUseEtfStrategy: true,
   canViewStrategyBuilder: true,
@@ -39,6 +41,8 @@ const ALL_FALSE_PERMISSIONS = {
   canViewPortfolioMetrics: false,
   canViewPortfolioIncome: false,
   canUseBrokerApiSync: false,
+  canUsePortfolioTimeline: false,
+  canExportTaxReports: false,
   canUseStockStrategy: false,
   canUseEtfStrategy: false,
   canViewStrategyBuilder: false,
@@ -58,6 +62,8 @@ const DEFAULT_PERMISSIONS_BY_MODE = {
     canViewPortfolioTransactions: true,
     canViewPortfolioTaxes: true,
     canUseBrokerApiSync: false,
+    canUsePortfolioTimeline: false,
+    canExportTaxReports: true,
   },
   premium: {
     ...ALL_TRUE_PERMISSIONS,
@@ -72,6 +78,8 @@ const DEFAULT_PERMISSIONS_BY_MODE = {
     canViewPortfolioTransactions: true,
     canViewPortfolioTaxes: true,
     canUseBrokerApiSync: false,
+    canUsePortfolioTimeline: false,
+    canExportTaxReports: true,
   },
   budget_only: {
     ...ALL_FALSE_PERMISSIONS,
@@ -195,13 +203,13 @@ const verifyToken = async (req, res, next) => {
     }
     req.user = decoded;
 
-    // Master-schakelaar: als publieke toegang uit staat, mogen enkel admins actieve API-calls doen
+    // Master-schakelaar: als publiek inloggen uit staat, mogen enkel admins actieve API-calls doen
     if (!isAdminUser(decoded)) {
-      const publicEnabled = await isPublicAccessEnabled();
-      if (!publicEnabled) {
+      const publicLoginEnabled = await isPublicLoginEnabled();
+      if (!publicLoginEnabled) {
         return res.status(403).json({
-          message: PUBLIC_ACCESS_DISABLED_MESSAGE,
-          code: 'PUBLIC_ACCESS_DISABLED',
+          message: PUBLIC_LOGIN_DISABLED_MESSAGE,
+          code: 'PUBLIC_LOGIN_DISABLED',
         });
       }
     }

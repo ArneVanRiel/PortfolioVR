@@ -162,8 +162,19 @@ const PortfolioManager = () => {
         setActiveTabState(e.detail);
       }
     };
+    const onFilterByHolding = (e) => {
+      const ticker = e?.detail?.ticker;
+      if (ticker) {
+        setActiveTabState('common');
+        setHoldingsSearch(ticker);
+      }
+    };
     window.addEventListener('setPortfolioTab', onSetPortfolioTab);
-    return () => window.removeEventListener('setPortfolioTab', onSetPortfolioTab);
+    window.addEventListener('filterOverviewByHolding', onFilterByHolding);
+    return () => {
+      window.removeEventListener('setPortfolioTab', onSetPortfolioTab);
+      window.removeEventListener('filterOverviewByHolding', onFilterByHolding);
+    };
   }, []);
   const [displayCurrency, setDisplayCurrency] = useState(() => {
     try {
@@ -2328,28 +2339,42 @@ const PortfolioManager = () => {
               </div>
             </div>
 
-            {/* Synchroniseer */}
-            <button
-              type="button"
-              onClick={() => fetchPortfolioData()}
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
-              title="Data en Synchronisatie Status vernieuwen"
-            >
-              <i className={`ph-bold ph-arrows-clockwise text-base ${loading ? 'animate-spin' : ''}`}></i>
-              <span>Synchroniseer</span>
-            </button>
+            {/* Synchroniseer (enkel voor Admin of rollen met live Broker API-koppeling) */}
+            {(isAdmin || Boolean(userPermissions.canUseBrokerApiSync)) ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fetchPortfolioData()}
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+                  title="Data en Synchronisatie Status vernieuwen"
+                >
+                  <i className={`ph-bold ph-arrows-clockwise text-base ${loading ? 'animate-spin' : ''}`}></i>
+                  <span>Synchroniseer</span>
+                </button>
 
-            {/* Platform / Broker Koppelingen */}
-            <button
-              type="button"
-              onClick={() => setIsBrokerSyncOpen(true)}
-              className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-slate-500 hover:text-emerald-700 font-semibold transition-colors"
-              title="Brokers beheren en bestanden importeren"
-            >
-              <i className="ph-fill ph-plug-charging text-amber-500"></i>
-              <span>Brokers &amp; Koppelingen</span>
-            </button>
+                {/* Platform / Broker Koppelingen */}
+                <button
+                  type="button"
+                  onClick={() => setIsBrokerSyncOpen(true)}
+                  className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-slate-500 hover:text-emerald-700 font-semibold transition-colors"
+                  title="Brokers beheren en bestanden importeren"
+                >
+                  <i className="ph-fill ph-plug-charging text-amber-500"></i>
+                  <span>Brokers &amp; Koppelingen</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsBrokerSyncOpen(true)}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+                title="Importeer eToro, DEGIRO of het universele Excel-template"
+              >
+                <i className="ph-bold ph-upload-simple text-sm"></i>
+                <span>CSV / Template Importeren</span>
+              </button>
+            )}
 
             {portfolioFreshness && (
               <div className="text-[10px] text-gray-400 text-center font-medium">
@@ -2388,11 +2413,11 @@ const PortfolioManager = () => {
                         setMobileDrawerOpen(false);
                       }}
                       className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all text-left ${isActive
-                        ? 'font-black text-blue-600 bg-blue-50/90 shadow-2xs'
-                        : 'font-medium text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+                        ? 'font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/70 shadow-2xs'
+                        : 'font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                         }`}
                     >
-                      <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-blue-600' : 'text-gray-400'}`}></i>
+                      <i className={`ph-fill ${tab.icon} text-lg ${isActive ? 'text-emerald-600' : 'text-slate-400'}`}></i>
                       <span>{tab.label}</span>
                     </button>
                   );
@@ -2400,55 +2425,77 @@ const PortfolioManager = () => {
               </div>
 
               {/* Valuta Keuze Mobiel */}
-              <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between px-1 shrink-0">
-                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Valuta</span>
-                <div className="inline-flex rounded-lg p-0.5 bg-gray-100 text-[11px] font-bold">
+              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between px-1 shrink-0">
+                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Valuta</span>
+                <div className="inline-flex rounded-lg p-0.5 bg-slate-100 text-[11px] font-bold">
                   <button
                     type="button"
                     onClick={() => setDisplayCurrency('EUR')}
-                    className={`px-2.5 py-1 rounded-md transition-all ${displayCurrency === 'EUR' ? 'bg-white text-gray-900 shadow-2xs font-black' : 'text-gray-500'}`}
+                    className={`px-2.5 py-1 rounded-md transition-all ${displayCurrency === 'EUR' ? 'bg-white text-slate-900 shadow-2xs font-extrabold' : 'text-slate-500'}`}
                   >
                     EUR (€)
                   </button>
                   <button
                     type="button"
                     onClick={() => setDisplayCurrency('USD')}
-                    className={`px-2.5 py-1 rounded-md transition-all ${displayCurrency === 'USD' ? 'bg-white text-gray-900 shadow-2xs font-black' : 'text-gray-500'}`}
+                    className={`px-2.5 py-1 rounded-md transition-all ${displayCurrency === 'USD' ? 'bg-white text-slate-900 shadow-2xs font-extrabold' : 'text-slate-500'}`}
                   >
                     USD ($)
                   </button>
                 </div>
               </div>
 
-              {/* Onderaan in mobiel menu: Synchroniseer */}
-              <div className="pt-3 border-t border-gray-100 space-y-2 mt-2 shrink-0 pb-6">
+              {/* Onderaan in mobiel menu: Belastinggids + CSV Importeren (of Synchroniseer voor Premium/Admin) */}
+              <div className="pt-3 border-t border-slate-100 space-y-2 mt-2 shrink-0 pb-6">
                 <button
                   type="button"
                   onClick={() => {
-                    fetchPortfolioData();
+                    setIsTaxGuideOpen(true);
                     setMobileDrawerOpen(false);
                   }}
-                  disabled={loading}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-xl text-xs font-black shadow-xs active:opacity-90"
+                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-bold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/70 rounded-xl transition-colors"
                 >
-                  <i className={`ph-bold ph-arrows-clockwise text-base ${loading ? 'animate-spin' : ''}`}></i>
-                  <span>Synchroniseer</span>
+                  <i className="ph-fill ph-question text-base text-emerald-600"></i>
+                  <span>Hoe werken belastingen?</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsBrokerSyncOpen(true);
-                    setMobileDrawerOpen(false);
-                  }}
-                  className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-gray-500 hover:text-indigo-600 font-semibold"
-                >
-                  <i className="ph-fill ph-plug-charging text-amber-500"></i>
-                  <span>Brokers &amp; Koppelingen</span>
-                </button>
-                {portfolioFreshness && (
-                  <div className="text-[10px] text-gray-400 text-center font-medium">
-                    Data: {portfolioFreshness.tradeDateFormatted} ({portfolioFreshness.importAgoFormatted})
-                  </div>
+                {(isAdmin || Boolean(userPermissions.canUseBrokerApiSync)) ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fetchPortfolioData();
+                        setMobileDrawerOpen(false);
+                      }}
+                      disabled={loading}
+                      className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm active:opacity-90"
+                    >
+                      <i className={`ph-bold ph-arrows-clockwise text-base ${loading ? 'animate-spin' : ''}`}></i>
+                      <span>Synchroniseer</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsBrokerSyncOpen(true);
+                        setMobileDrawerOpen(false);
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 py-1 text-[11px] text-slate-500 hover:text-emerald-700 font-semibold"
+                    >
+                      <i className="ph-fill ph-plug-charging text-amber-500"></i>
+                      <span>Brokers &amp; Koppelingen</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsBrokerSyncOpen(true);
+                      setMobileDrawerOpen(false);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm active:opacity-90"
+                  >
+                    <i className="ph-bold ph-upload-simple text-base"></i>
+                    <span>CSV / Template Importeren</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -2493,18 +2540,18 @@ const PortfolioManager = () => {
             );
           })()}
 
-          {/* Actiebalk voor transactions of dividends */}
-          {['transactions', 'dividends'].includes(activeTab) && (
-            <div className="bg-white p-3 sm:p-4 rounded-2xl border border-gray-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-3">
-              <span className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                <i className="ph-fill ph-list-dashes text-blue-600 text-base"></i>
+          {/* Actiebalk voor dividends (transactions heeft al een eigen rustige headerbalk!) */}
+          {activeTab === 'dividends' && (
+            <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <i className="ph-fill ph-list-dashes text-emerald-600 text-base"></i>
                 <span>Transactie Beheer</span>
               </span>
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(true)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5"
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
                 >
                   <i className="ph-bold ph-plus text-sm"></i>
                   <span>Transactie toevoegen</span>
@@ -2512,9 +2559,9 @@ const PortfolioManager = () => {
                 <button
                   type="button"
                   onClick={() => setIsBrokerSyncOpen(true)}
-                  className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                  className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
                 >
-                  <i className="ph-fill ph-file-csv text-sm"></i>
+                  <i className="ph-fill ph-file-csv text-sm text-emerald-600"></i>
                   <span>Import / Brokers</span>
                 </button>
               </div>
@@ -2527,8 +2574,8 @@ const PortfolioManager = () => {
             if (!activeTabObj) return null;
             return (
               <div className="md:hidden flex items-center justify-between px-1 pb-2">
-                <h1 className="text-lg font-black text-gray-900 flex items-center gap-2 tracking-tight">
-                  <i className={`ph-fill ${activeTabObj.icon} text-blue-600 text-xl`}></i>
+                <h1 className="text-lg font-extrabold text-slate-900 flex items-center gap-2 tracking-tight">
+                  <i className={`ph-fill ${activeTabObj.icon} text-emerald-600 text-xl`}></i>
                   <span>{activeTabObj.label}</span>
                 </h1>
               </div>
@@ -2611,6 +2658,8 @@ const PortfolioManager = () => {
               holdingsSearch={holdingsSearch}
               setHoldingsSearch={setHoldingsSearch}
               loading={loading}
+              canUseAdvancedOverview={isAdmin || Boolean(userPermissions.canUsePortfolioTimeline)}
+              canViewAnalysis={isAdmin || Boolean(userPermissions.canViewAnalysis)}
               historyTimelineData={historyTimelineData}
               timelineSliderIdx={effectiveSliderIdx}
               setTimelineSliderIdx={setTimelineSliderIdx}
@@ -2830,6 +2879,7 @@ const PortfolioManager = () => {
               rawHoldings={rawHoldings}
               displayCurrency={displayCurrency}
               onUpdate={fetchPortfolioData}
+              canExportTaxReports={isAdmin || userPermissions.canExportTaxReports !== false}
             />
           )}
         </div>

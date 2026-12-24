@@ -9,6 +9,7 @@
     "mssql": "^11.0.1",
     "node-fetch": "^2.7.0",
     "nodemailer": "^8.0.7",
+    "qrcode": "^1.5.4",
     "xirr": "^1.1.0"
   }
 }
