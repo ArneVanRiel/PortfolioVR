@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy, startTransition } from 'react';
 import http from '../../http-common';
 import OverviewTab from './components/OverviewTab';
+import StarterTaxStatusCard from './components/StarterTaxStatusCard';
 import DiversificationTab from './components/DiversificationTab';
 import DividendsTab from './components/DividendsTab';
 import TransactionsTab from './components/TransactionsTab';
@@ -2640,7 +2641,19 @@ const PortfolioManager = () => {
               </div>
             </div>
           ) : activeTab === 'common' && (
-            <OverviewTab
+            <div className="space-y-4">
+              {!isAdmin && (
+                <StarterTaxStatusCard
+                  rawTransactions={rawTransactions}
+                  rawHoldings={rawHoldings}
+                  displayCurrency={displayCurrency}
+                  formatCurrency={formatCurrency}
+                  isIncognito={isIncognito}
+                  onOpenTaxesTab={() => startTransition(() => setActiveTab('taxes'))}
+                  onOpenTaxGuide={() => setShowTaxGuideModal(true)}
+                />
+              )}
+              <OverviewTab
               history={history}
               lineData={lineData}
               lineOptions={lineOptions}
@@ -2678,6 +2691,7 @@ const PortfolioManager = () => {
               strategyPortfoliosData={strategyPortfoliosData}
               onRefreshStrategyPortfolios={fetchPortfolioData}
             />
+            </div>
           )}
 
           {/* --- TAB CONTENT: DIVERSIFICATION --- */}

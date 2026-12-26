@@ -406,7 +406,7 @@ function App() {
   }, [isIncognito, isDemo]);
 
   const isAuthenticated = Boolean(localStorage.getItem('token'));
-  const isLoginPage = location.pathname === '/login' || (!isAuthenticated && location.pathname === '/');
+  const isLoginPage = location.pathname === '/login' || location.pathname === '/welcome' || (!isAuthenticated && location.pathname === '/');
   const user = { name: localStorage.getItem('username') || 'Gebruiker' }; // Ophalen uit auth data
 
   return (
@@ -800,6 +800,7 @@ function App() {
                     : <LandingPage />
                 }
               />
+              <Route path='/welcome' element={<LandingPage />} />
               <Route path='/login' element={<LoginPageTest />} />
               <Route path='/microsoft-callback' element={<MicrosoftCallback />} />
               <Route path='/dashboard' element={<ProtectedRoute>{(isAdmin || Boolean(permissions.canViewDashboard)) ? <Dashboard /> : <Navigate to={(isAdmin || permissions.canViewPortfolio !== false) ? "/portfolio" : "/budget"} replace />}</ProtectedRoute>} />
